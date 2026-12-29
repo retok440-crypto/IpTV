@@ -100,6 +100,11 @@ private fun IpTvApp() {
     var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
+    LaunchedEffect(logoCatalog) {
+        if (logoCatalog.isNotEmpty()) {
+            channels = channels.map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) }
+        }
+    }
 
     BackHandler(enabled = selected != null) { selected = null }
 
@@ -111,8 +116,9 @@ private fun IpTvApp() {
             try {
                 val result = withContext(Dispatchers.IO) {
                     suspend fun download(path: String): String? = runCatching {
-                        URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/$path")
-                            .openConnection().apply { connectTimeout = 10000; readTimeout = 15000 }
+                        val address = if (path.startsWith("https://") || path.startsWith("http://")) path
+                            else "https://raw.githubusercontent.com/retok440-crypto/IpTV/main/$path"
+                        URL(address).openConnection().apply { connectTimeout = 20000; readTimeout = 30000 }
                             .getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }.getOrNull()
                     coroutineScope {

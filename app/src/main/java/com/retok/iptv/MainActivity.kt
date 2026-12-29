@@ -4,11 +4,16 @@ import android.net.Uri
 import android.util.Base64
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,12 +29,29 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.nativeKeyEvent
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
@@ -65,10 +87,11 @@ private fun IpTvApp() {
     var movies by remember { mutableStateOf(emptyList<Channel>()) }
     var series by remember { mutableStateOf(emptyList<Channel>()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
-    var message by remember { mutableStateOf("Cargando lista de GitHub…") }
+    var message by remember { mutableStateOf("Cargando listas de GitHub…") }
     var search by remember { mutableStateOf("") }
 
-    // Actualiza los tres catálogos desde GitHub cada vez que se inicia la app.
+    BackHandler(enabled = selected != null) { selected = null }
+
     LaunchedEffect(Unit) {
         val result = withContext(Dispatchers.IO) {
             suspend fun load(path: String): List<Channel> = runCatching {
@@ -82,19 +105,17 @@ private fun IpTvApp() {
         if (result.first.isNotEmpty()) channels = result.first
         movies = result.second
         series = result.third
-        message = "Actualizado desde GitHub · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
+        message = "GitHub actualizado · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
     }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val parsed = runCatching {
                     context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?.let(::parseM3u).orEmpty()
                 }.getOrElse { emptyList() }
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     channels = parsed
                     message = if (parsed.isEmpty()) "No se encontraron canales en la lista" else "Se importaron ${parsed.size} canales"
                     section = "TV en vivo"
@@ -103,116 +124,114 @@ private fun IpTvApp() {
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Color(0xFF39D98A),
-            secondary = Color(0xFF65D6AD),
-            background = Color(0xFF090D12),
-            surface = Color(0xFF121922)
-        )
-    ) {
-        Row(Modifier.fillMaxSize().background(Color(0xFF090D12))) {
-            NavigationRail(
-                containerColor = Color(0xFF101720),
-                header = {
-                    Text("IpTV", modifier = Modifier.padding(vertical = 22.dp), color = Color(0xFF39D98A), fontWeight = FontWeight.Bold)
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Color(0xFF39D98A),
+        secondary = Color(0xFF65D6AD),
+        background = Color(0xFF090D12),
+        surface = Color(0xFF121922)
+    )) {
+        if (selected != null) {
+            FullscreenPlayer(channel = selected!!, onBack = { selected = null })
+        } else {
+            BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF090D12))) {
+                val wideLayout = maxWidth >= 600.dp
+                val pagePadding = when {
+                    maxWidth >= 1200.dp -> 48.dp
+                    maxWidth >= 800.dp -> 32.dp
+                    maxWidth >= 600.dp -> 24.dp
+                    else -> 16.dp
                 }
-            ) {
-                val entries = listOf(
-                    "Inicio" to Icons.Filled.Home,
-                    "TV en vivo" to Icons.Filled.LiveTv,
-                    "Películas" to Icons.Filled.Movie,
-                    "Series" to Icons.Filled.Tv,
-                    "Favoritos" to Icons.Filled.Favorite,
-                    "Ajustes" to Icons.Filled.Settings
-                )
-                entries.forEach { (label, icon) ->
-                    NavigationRailItem(
-                        selected = section == label,
-                        onClick = { section = label },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label) },
-                        alwaysShowLabel = false
-                    )
-                }
-            }
-
-            Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text(section, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA8B7))
-                    }
-                    Button(onClick = { picker.launch(arrayOf("*/*")) }) {
-                        Text("Importar M3U")
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-
-                when (section) {
-                    "Inicio" -> {
-                        Text("Tu entretenimiento, en un solo lugar.", color = Color.White, style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(12.dp))
-                        Text("Carga una lista M3U para ver tus canales. La reproducción utiliza Media3 y admite HLS cuando el proveedor lo permite.", color = Color(0xFF9AA8B7))
-                        Spacer(Modifier.height(20.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
-                            HomeTile("Lista", if (channels.isEmpty()) "Sin importar" else "Cargada", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
+                Row(Modifier.fillMaxSize()) {
+                    NavigationRail(
+                        containerColor = Color(0xFF101720),
+                        header = {
+                            Text("IpTV", modifier = Modifier.padding(vertical = 22.dp), color = Color(0xFF39D98A), fontWeight = FontWeight.Bold)
+                        }
+                    ) {
+                        val entries = listOf(
+                            "Inicio" to Icons.Filled.Home,
+                            "TV en vivo" to Icons.Filled.LiveTv,
+                            "Películas" to Icons.Filled.Movie,
+                            "Series" to Icons.Filled.Tv,
+                            "Favoritos" to Icons.Filled.Favorite,
+                            "Ajustes" to Icons.Filled.Settings
+                        )
+                        entries.forEach { (label, icon) ->
+                            NavigationRailItem(
+                                selected = section == label,
+                                onClick = { section = label; search = "" },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label) },
+                                alwaysShowLabel = false,
+                                modifier = Modifier.focusable()
+                            )
                         }
                     }
-                    "TV en vivo" -> {
-                        if (selected != null) {
-                            TextButton(onClick = { selected = null }) { Text("← Volver a canales") }
-                            PlayerPanel(channel = selected!!)
-                        } else {
-                            OutlinedTextField(
-                                value = search,
-                                onValueChange = { search = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text("Buscar canal") }
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            val visible = channels.filter { it.name.contains(search, true) || it.group.contains(search, true) }
-                            if (visible.isEmpty()) {
-                                EmptyPanel(if (channels.isEmpty()) "Importa una lista M3U para mostrar tus canales." else "No hay resultados.")
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(visible) { channel ->
-                                        ChannelRow(channel) { selected = channel }
+
+                    Column(Modifier.fillMaxSize().padding(horizontal = pagePadding, vertical = if (wideLayout) 28.dp else 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(section, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA8B7))
+                            }
+                            Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.focusable()) {
+                                Text("Importar M3U")
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+
+                        when (section) {
+                            "Inicio" -> {
+                                Text("Tu entretenimiento, en un solo lugar.", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                                Spacer(Modifier.height(12.dp))
+                                Text("Carga una lista M3U para ver tus canales. La reproducción utiliza Media3 y admite HLS cuando el proveedor lo permite.", color = Color(0xFF9AA8B7))
+                                Spacer(Modifier.height(20.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
+                                    HomeTile("Lista", if (channels.isEmpty()) "Sin importar" else "Cargada", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
+                                }
+                            }
+                            "TV en vivo", "Películas", "Series" -> {
+                                val catalog = when (section) {
+                                    "TV en vivo" -> channels
+                                    "Películas" -> movies
+                                    else -> series
+                                }
+                                OutlinedTextField(
+                                    value = search,
+                                    onValueChange = { search = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text(when (section) {
+                                        "TV en vivo" -> "Buscar canal"
+                                        "Películas" -> "Buscar película"
+                                        else -> "Buscar serie o episodio"
+                                    }) }
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                val visible = catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                                if (visible.isEmpty()) {
+                                    EmptyPanel(when (section) {
+                                        "TV en vivo" -> if (channels.isEmpty()) "Importa una lista M3U para mostrar tus canales." else "No hay resultados."
+                                        "Películas" -> "No hay contenido todavía. Agrega enlaces en peliculas.m3u de GitHub."
+                                        else -> "No hay contenido todavía. Agrega enlaces en series.m3u de GitHub."
+                                    })
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(bottom = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(visible) { item -> ChannelRow(item) { selected = item } }
                                     }
                                 }
                             }
-                        }
-                    }
-                    "Películas", "Series" -> {
-                        if (selected != null) {
-                            TextButton(onClick = { selected = null }) { Text("← Volver a $section") }
-                            PlayerPanel(channel = selected!!)
-                        } else {
-                            val catalog = if (section == "Películas") movies else series
-                            OutlinedTextField(
-                                value = search,
-                                onValueChange = { search = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text(if (section == "Películas") "Buscar película" else "Buscar serie o episodio") }
+                            "Favoritos", "Ajustes" -> EmptyPanel(
+                                if (section == "Favoritos") "Todavía no has agregado favoritos."
+                                else "Aquí se configurarán listas, reproducción y preferencias."
                             )
-                            Spacer(Modifier.height(10.dp))
-                            val visible = catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
-                            if (visible.isEmpty()) {
-                                EmptyPanel("No hay contenido todavía. Agrega enlaces en el archivo ${if (section == "Películas") "peliculas.m3u" else "series.m3u"} de GitHub.")
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(visible) { item -> ChannelRow(item) { selected = item } }
-                                }
-                            }
                         }
                     }
-                    "Favoritos", "Ajustes" -> EmptyPanel(
-                        if (section == "Favoritos") "Todavía no has agregado favoritos."
-                        else "Aquí se configurarán listas, reproducción y preferencias."
-                    )
                 }
             }
         }
@@ -221,7 +240,15 @@ private fun IpTvApp() {
 
 @Composable
 private fun HomeTile(title: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Card(modifier.clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)), shape = RoundedCornerShape(18.dp)) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    Card(
+        modifier.border(if (focused) 2.dp else 0.dp, if (focused) Color(0xFF39D98A) else Color.Transparent, RoundedCornerShape(18.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .focusable(interactionSource = interaction),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)),
+        shape = RoundedCornerShape(18.dp)
+    ) {
         Column(Modifier.padding(18.dp)) {
             Text(title, color = Color(0xFF9AA8B7))
             Spacer(Modifier.height(8.dp))
@@ -239,8 +266,13 @@ private fun EmptyPanel(text: String) {
 
 @Composable
 private fun ChannelRow(channel: Channel, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth()
+            .border(if (focused) 2.dp else 0.dp, if (focused) Color(0xFF39D98A) else Color.Transparent, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .focusable(interactionSource = interaction),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)),
         shape = RoundedCornerShape(14.dp)
     ) {
@@ -259,8 +291,10 @@ private fun ChannelRow(channel: Channel, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PlayerPanel(channel: Channel) {
+private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val activity = context as? ComponentActivity
     val player = remember(channel.url) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(channel.url))
@@ -268,15 +302,43 @@ private fun PlayerPanel(channel: Channel) {
             playWhenReady = true
         }
     }
+
+    DisposableEffect(view, activity) {
+        val window = activity?.window
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        onDispose {
+            if (window != null) {
+                WindowInsetsControllerCompat(window, view).show(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+            }
+        }
+    }
     DisposableEffect(player) {
         onDispose { player.release() }
     }
-    Column {
-        Text(channel.name, color = Color.White, style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(12.dp))
+
+    Box(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && (event.key == Key.Back || event.key == Key.Escape)) {
+            onBack()
+            true
+        } else false
+    }) {
         AndroidView(
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-            factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true } },
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    this.player = player
+                    useController = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    keepScreenOn = true
+                }
+            },
             update = { it.player = player }
         )
     }

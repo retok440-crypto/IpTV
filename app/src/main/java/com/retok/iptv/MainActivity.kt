@@ -62,26 +62,27 @@ private fun IpTvApp() {
             Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
         }.getOrDefault(emptyList()))
     }
+    var movies by remember { mutableStateOf(emptyList<Channel>()) }
+    var series by remember { mutableStateOf(emptyList<Channel>()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
     var message by remember { mutableStateOf("Cargando lista de GitHub…") }
     var search by remember { mutableStateOf("") }
 
-    // La lista pública se consulta al iniciar. Si no hay conexión, se conserva la copia incluida.
+    // Actualiza los tres catálogos desde GitHub cada vez que se inicia la app.
     LaunchedEffect(Unit) {
-        val remote = withContext(Dispatchers.IO) {
-            runCatching {
-                URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/canales.m3u")
+        val result = withContext(Dispatchers.IO) {
+            suspend fun load(path: String): List<Channel> = runCatching {
+                URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/$path")
                     .openConnection().apply { connectTimeout = 10000; readTimeout = 15000 }
                     .getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
-            }.getOrNull()
+                    .let(::parseM3u)
+            }.getOrDefault(emptyList())
+            Triple(load("canales.m3u"), load("peliculas.m3u"), load("series.m3u"))
         }
-        val parsed = remote?.let(::parseM3u).orEmpty()
-        if (parsed.isNotEmpty()) {
-            channels = parsed
-            message = "Lista de GitHub cargada: ${parsed.size} canales"
-        } else {
-            message = if (channels.isEmpty()) "No se pudo cargar la lista. Revisa tu conexión." else "Lista local cargada: ${channels.size} canales"
-        }
+        if (result.first.isNotEmpty()) channels = result.first
+        movies = result.second
+        series = result.third
+        message = "Actualizado desde GitHub · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
     }
 
     val picker = rememberLauncherForActivityResult(
@@ -184,16 +185,34 @@ private fun IpTvApp() {
                             }
                         }
                     }
-                    "Películas", "Series", "Favoritos", "Ajustes" -> {
-                        EmptyPanel(
-                            when (section) {
-                                "Películas" -> "La sección de películas se conectará a tus fuentes compatibles en una siguiente etapa."
-                                "Series" -> "La sección de series está preparada para una siguiente etapa."
-                                "Favoritos" -> "Todavía no has agregado favoritos."
-                                else -> "Aquí se configurarán listas, reproducción y preferencias."
+                    "Películas", "Series" -> {
+                        if (selected != null) {
+                            TextButton(onClick = { selected = null }) { Text("← Volver a $section") }
+                            PlayerPanel(channel = selected!!)
+                        } else {
+                            val catalog = if (section == "Películas") movies else series
+                            OutlinedTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text(if (section == "Películas") "Buscar película" else "Buscar serie o episodio") }
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            val visible = catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                            if (visible.isEmpty()) {
+                                EmptyPanel("No hay contenido todavía. Agrega enlaces en el archivo ${if (section == "Películas") "peliculas.m3u" else "series.m3u"} de GitHub.")
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(visible) { item -> ChannelRow(item) { selected = item } }
+                                }
                             }
-                        )
+                        }
                     }
+                    "Favoritos", "Ajustes" -> EmptyPanel(
+                        if (section == "Favoritos") "Todavía no has agregado favoritos."
+                        else "Aquí se configurarán listas, reproducción y preferencias."
+                    )
                 }
             }
         }

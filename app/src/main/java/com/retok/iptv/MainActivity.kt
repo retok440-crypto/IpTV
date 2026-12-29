@@ -30,6 +30,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
@@ -48,6 +53,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import `is`.xyz.mpv.MPVLib
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -62,20 +68,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.AudioAttributes
-import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.common.Format
-import androidx.media3.common.PlaybackException
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.audio.AudioCapabilities
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -411,156 +403,81 @@ private fun ChannelRow(channel: Channel, focusRequester: FocusRequester? = null,
     }
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
-    val view = LocalView.current
-    val activity = context as? ComponentActivity
-    val audioManager = remember(context) {
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    var paused by remember(channel.url) { mutableStateOf(false) }
+    val configDir = remember(context) {
+        java.io.File(context.filesDir, "mpv-config").apply { mkdirs() }.absolutePath
     }
-    val mediaAudioAttributes = remember {
-        AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
+    val cacheDir = remember(context) {
+        java.io.File(context.cacheDir, "mpv-cache").apply { mkdirs() }.absolutePath
     }
-    val player = remember(channel.url) {
-        // Solo anunciamos capacidad PCM al reproductor: AC3/EAC3 deben pasar
-        // por un decodificador MediaCodec y nunca salir como bitstream passthrough.
-        val renderersFactory = object : DefaultRenderersFactory(context) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioOutputPlaybackParams: Boolean
-            ): AudioSink {
-                Log.i("IpTV-Audio", "Salida PCM forzada; passthrough deshabilitado y FFmpeg preferido para AC3/EAC3")
-                @Suppress("DEPRECATION")
-                return DefaultAudioSink.Builder()
-                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                    .build()
-            }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-            .setEnableDecoderFallback(true)
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
-            // No se fija speaker/HDMI/Bluetooth: Android elige la ruta multimedia activa.
-            setAudioAttributes(mediaAudioAttributes, true)
-            volume = 1f
-            setMediaItem(MediaItem.fromUri(channel.url))
-            prepare()
-            playWhenReady = true
-        }
+    val mpvView = remember(channel.url) { IptvMpvView(context) }
+
+    DisposableEffect(mpvView, channel.url) {
+        mpvView.playFile(channel.url)
+        mpvView.initialize(configDir, cacheDir)
+        onDispose { runCatching { mpvView.destroy() } }
     }
 
-    // Diagnóstico de audio y selección automática de decodificador alternativo.
-    DisposableEffect(player, channel.url) {
-        val audioDiagnostics = object : AnalyticsListener {
-            override fun onAudioInputFormatChanged(
-                eventTime: AnalyticsListener.EventTime,
-                format: Format,
-                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
-            ) {
-                Log.i(
-                    "IpTV-Audio",
-                    "Pista recibida: mime=${format.sampleMimeType}, codecs=${format.codecs}, " +
-                        "canales=${format.channelCount}, sampleRate=${format.sampleRate}, bitrate=${format.bitrate}"
-                )
-            }
-
-            override fun onAudioDecoderInitialized(
-                eventTime: AnalyticsListener.EventTime,
-                decoderName: String,
-                initializedTimestampMs: Long,
-                initializationDurationMs: Long
-            ) {
-                Log.i("IpTV-Audio", "Decodificador de audio activo: $decoderName")
-            }
-
-            override fun onPlayerError(
-                eventTime: AnalyticsListener.EventTime,
-                error: PlaybackException
-            ) {
-                Log.e(
-                    "IpTV-Audio",
-                    "Error del reproductor: code=${error.errorCode}, message=${error.message}",
-                    error
-                )
-            }
-        }
-        player.addAnalyticsListener(audioDiagnostics)
-        onDispose { player.removeAnalyticsListener(audioDiagnostics) }
-    }
-
-    // Detecta las salidas disponibles y permite que el sistema vuelva a enrutar
-    // la pista multimedia cuando se conecta/desconecta una barra o dispositivo.
-    DisposableEffect(player, audioManager) {
-        fun logOutputs(reason: String) {
-            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .joinToString { device ->
-                    "${device.productName}(type=${device.type}, id=${device.id})"
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Back, Key.Escape -> { onBack(); true }
+                    Key.DirectionCenter, Key.Enter -> {
+                        paused = !paused
+                        runCatching { MPVLib.setPropertyBoolean("pause", paused) }
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        runCatching { MPVLib.command("seek", "-10", "relative") }
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        runCatching { MPVLib.command("seek", "10", "relative") }
+                        true
+                    }
+                    else -> false
                 }
-            Log.i("IpTV-Audio", "$reason; salidas detectadas: $outputs")
-            // Reaplica los atributos multimedia; nunca selecciona un dispositivo concreto.
-            player.setAudioAttributes(mediaAudioAttributes, true)
-            player.volume = 1f
-        }
-
-        val callback = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                logOutputs("Salida de audio conectada")
             }
-
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-                logOutputs("Salida de audio desconectada")
-            }
-        }
-
-        logOutputs("Inicio del reproductor")
-        audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
-        onDispose {
-            audioManager.unregisterAudioDeviceCallback(callback)
-        }
-    }
-
-    DisposableEffect(view, activity) {
-        val window = activity?.window
-        if (window != null) {
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            val controller = WindowInsetsControllerCompat(window, view)
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
-        onDispose {
-            if (window != null) {
-                WindowInsetsControllerCompat(window, view).show(WindowInsetsCompat.Type.systemBars())
-                WindowCompat.setDecorFitsSystemWindows(window, true)
-            }
-        }
-    }
-    DisposableEffect(player) {
-        onDispose { player.release() }
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown && (event.key == Key.Back || event.key == Key.Escape)) {
-            onBack()
-            true
-        } else false
-    }) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    keepScreenOn = true
+    ) {
+        AndroidView(modifier = Modifier.fillMaxSize(), factory = { mpvView }, update = { })
+        Column(
+            Modifier.fillMaxSize().padding(22.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "Volver", tint = Color.White)
                 }
-            },
-            update = { it.player = player }
-        )
+                Text(channel.name, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("mpv", color = Color(0xFF39D98A), fontWeight = FontWeight.Bold)
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { runCatching { MPVLib.command("seek", "-10", "relative") } }) {
+                    Icon(Icons.Filled.Replay10, contentDescription = "Retroceder 10 segundos", tint = Color.White)
+                }
+                IconButton(onClick = {
+                    paused = !paused
+                    runCatching { MPVLib.setPropertyBoolean("pause", paused) }
+                }) {
+                    Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                        contentDescription = if (paused) "Reproducir" else "Pausar",
+                        tint = Color.White, modifier = Modifier.size(42.dp))
+                }
+                IconButton(onClick = { runCatching { MPVLib.command("seek", "10", "relative") } }) {
+                    Icon(Icons.Filled.Forward10, contentDescription = "Adelantar 10 segundos", tint = Color.White)
+                }
+            }
+        }
     }
 }
 

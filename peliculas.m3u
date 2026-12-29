@@ -1,0 +1,4 @@
+#EXTM3U
+# Agrega aquí películas en formato M3U:
+#EXTINF:-1 group-title="Películas",Nombre de película
+https://URL_DEL_VIDEO

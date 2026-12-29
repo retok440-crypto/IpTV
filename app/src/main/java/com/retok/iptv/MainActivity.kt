@@ -34,6 +34,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.net.URL
 
 private data class Channel(
     val name: String,
@@ -61,8 +62,26 @@ private fun IpTvApp() {
         }.getOrDefault(emptyList()))
     }
     var selected by remember { mutableStateOf<Channel?>(null) }
-    var message by remember { mutableStateOf("Lista inicial: canales disponibles") }
+    var message by remember { mutableStateOf("Cargando lista de GitHub…") }
     var search by remember { mutableStateOf("") }
+
+    // La lista pública se consulta al iniciar. Si no hay conexión, se conserva la copia incluida.
+    LaunchedEffect(Unit) {
+        val remote = withContext(Dispatchers.IO) {
+            runCatching {
+                URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/canales.m3u")
+                    .openConnection().apply { connectTimeout = 10000; readTimeout = 15000 }
+                    .getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrNull()
+        }
+        val parsed = remote?.let(::parseM3u).orEmpty()
+        if (parsed.isNotEmpty()) {
+            channels = parsed
+            message = "Lista de GitHub cargada: ${parsed.size} canales"
+        } else {
+            message = if (channels.isEmpty()) "No se pudo cargar la lista. Revisa tu conexión." else "Lista local cargada: ${channels.size} canales"
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()

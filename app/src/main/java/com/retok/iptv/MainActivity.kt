@@ -2,7 +2,13 @@ package com.retok.iptv
 
 import android.net.Uri
 import android.content.Context
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import coil.compose.AsyncImage
@@ -379,21 +385,54 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = context as? ComponentActivity
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val mediaAudioAttributes = remember {
+        AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+    }
     val player = remember(channel.url) {
         ExoPlayer.Builder(context).build().apply {
-            // Declara la reproducción como contenido multimedia para que Android TV
-            // enrute el audio correctamente y gestione el foco de audio del sistema.
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                true
-            )
+            // No se fija speaker/HDMI/Bluetooth: Android elige la ruta multimedia activa.
+            setAudioAttributes(mediaAudioAttributes, true)
             volume = 1f
             setMediaItem(MediaItem.fromUri(channel.url))
             prepare()
             playWhenReady = true
+        }
+    }
+
+    // Detecta las salidas disponibles y permite que el sistema vuelva a enrutar
+    // la pista multimedia cuando se conecta/desconecta una barra o dispositivo.
+    DisposableEffect(player, audioManager) {
+        fun logOutputs(reason: String) {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .joinToString { device ->
+                    "${device.productName}(type=${device.type}, id=${device.id})"
+                }
+            Log.i("IpTV-Audio", "$reason; salidas detectadas: $outputs")
+            // Reaplica los atributos multimedia; nunca selecciona un dispositivo concreto.
+            player.setAudioAttributes(mediaAudioAttributes, true)
+            player.volume = 1f
+        }
+
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                logOutputs("Salida de audio conectada")
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                logOutputs("Salida de audio desconectada")
+            }
+        }
+
+        logOutputs("Inicio del reproductor")
+        audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+        onDispose {
+            audioManager.unregisterAudioDeviceCallback(callback)
         }
     }
 

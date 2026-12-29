@@ -67,6 +67,10 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -407,6 +411,7 @@ private fun ChannelRow(channel: Channel, focusRequester: FocusRequester? = null,
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -422,8 +427,21 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             .build()
     }
     val player = remember(channel.url) {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
+        // Solo anunciamos capacidad PCM al reproductor: AC3/EAC3 deben pasar
+        // por un decodificador MediaCodec y nunca salir como bitstream passthrough.
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                Log.i("IpTV-Audio", "Salida PCM forzada: passthrough AC3/EAC3 deshabilitado")
+                @Suppress("DEPRECATION")
+                return DefaultAudioSink.Builder()
+                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .build()
+            }
+        }.setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderersFactory).build().apply {
             // No se fija speaker/HDMI/Bluetooth: Android elige la ruta multimedia activa.
             setAudioAttributes(mediaAudioAttributes, true)

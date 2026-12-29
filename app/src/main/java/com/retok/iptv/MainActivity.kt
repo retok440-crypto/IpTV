@@ -100,9 +100,6 @@ private fun IpTvApp() {
     var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
-    if (logoCatalog.isNotEmpty()) {
-        channels = remember(channels, logoCatalog) { channels.map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) } }
-    }
 
     BackHandler(enabled = selected != null) { selected = null }
 
@@ -140,7 +137,7 @@ private fun IpTvApp() {
                     }
                 }
                 playlistResult.first?.let { raw ->
-                    val parsed = parseM3u(raw)
+                    val parsed = parseM3u(raw).map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) }
                     if (parsed.isNotEmpty()) channels = parsed
                     editor.putString("canales", raw)
                     updated++

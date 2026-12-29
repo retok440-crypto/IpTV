@@ -1,0 +1,262 @@
+package com.retok.iptv
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+private data class Channel(
+    val name: String,
+    val url: String,
+    val group: String = "General",
+    val logo: String? = null
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { IpTvApp() }
+    }
+}
+
+@Composable
+private fun IpTvApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var section by remember { mutableStateOf("Inicio") }
+    var channels by remember { mutableStateOf(listOf<Channel>()) }
+    var selected by remember { mutableStateOf<Channel?>(null) }
+    var message by remember { mutableStateOf("Importa una lista M3U para comenzar") }
+    var search by remember { mutableStateOf("") }
+
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val parsed = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?.let(::parseM3u).orEmpty()
+                }.getOrElse { emptyList() }
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    channels = parsed
+                    message = if (parsed.isEmpty()) "No se encontraron canales en la lista" else "Se importaron ${parsed.size} canales"
+                    section = "TV en vivo"
+                }
+            }
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Color(0xFF39D98A),
+            secondary = Color(0xFF65D6AD),
+            background = Color(0xFF090D12),
+            surface = Color(0xFF121922)
+        )
+    ) {
+        Row(Modifier.fillMaxSize().background(Color(0xFF090D12))) {
+            NavigationRail(
+                containerColor = Color(0xFF101720),
+                header = {
+                    Text("IpTV", modifier = Modifier.padding(vertical = 22.dp), color = Color(0xFF39D98A), fontWeight = FontWeight.Bold)
+                }
+            ) {
+                val entries = listOf(
+                    "Inicio" to Icons.Filled.Home,
+                    "TV en vivo" to Icons.Filled.LiveTv,
+                    "Películas" to Icons.Filled.Movie,
+                    "Series" to Icons.Filled.Tv,
+                    "Favoritos" to Icons.Filled.Favorite,
+                    "Ajustes" to Icons.Filled.Settings
+                )
+                entries.forEach { (label, icon) ->
+                    NavigationRailItem(
+                        selected = section == label,
+                        onClick = { section = label },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label) },
+                        alwaysShowLabel = false
+                    )
+                }
+            }
+
+            Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(section, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA8B7))
+                    }
+                    Button(onClick = { picker.launch(arrayOf("*/*")) }) {
+                        Text("Importar M3U")
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+
+                when (section) {
+                    "Inicio" -> {
+                        Text("Tu entretenimiento, en un solo lugar.", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(12.dp))
+                        Text("Carga una lista M3U para ver tus canales. La reproducción utiliza Media3 y admite HLS cuando el proveedor lo permite.", color = Color(0xFF9AA8B7))
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
+                            HomeTile("Lista", if (channels.isEmpty()) "Sin importar" else "Cargada", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
+                        }
+                    }
+                    "TV en vivo" -> {
+                        if (selected != null) {
+                            TextButton(onClick = { selected = null }) { Text("← Volver a canales") }
+                            PlayerPanel(channel = selected!!)
+                        } else {
+                            OutlinedTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("Buscar canal") }
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            val visible = channels.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                            if (visible.isEmpty()) {
+                                EmptyPanel(if (channels.isEmpty()) "Importa una lista M3U para mostrar tus canales." else "No hay resultados.")
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(visible) { channel ->
+                                        ChannelRow(channel) { selected = channel }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "Películas", "Series", "Favoritos", "Ajustes" -> {
+                        EmptyPanel(
+                            when (section) {
+                                "Películas" -> "La sección de películas se conectará a tus fuentes compatibles en una siguiente etapa."
+                                "Series" -> "La sección de series está preparada para una siguiente etapa."
+                                "Favoritos" -> "Todavía no has agregado favoritos."
+                                else -> "Aquí se configurarán listas, reproducción y preferencias."
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTile(title: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Card(modifier.clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(18.dp)) {
+            Text(title, color = Color(0xFF9AA8B7))
+            Spacer(Modifier.height(8.dp))
+            Text(value, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun EmptyPanel(text: String) {
+    Box(Modifier.fillMaxWidth().fillMaxHeight(0.7f), contentAlignment = Alignment.Center) {
+        Text(text, color = Color(0xFF9AA8B7))
+    }
+}
+
+@Composable
+private fun ChannelRow(channel: Channel, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp).background(Color(0xFF263442), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.LiveTv, contentDescription = null, tint = Color(0xFF39D98A))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(channel.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(channel.group, color = Color(0xFF9AA8B7), style = MaterialTheme.typography.bodySmall)
+            }
+            Text("▶", color = Color(0xFF39D98A))
+        }
+    }
+}
+
+@Composable
+private fun PlayerPanel(channel: Channel) {
+    val context = LocalContext.current
+    val player = remember(channel.url) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(channel.url))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    Column {
+        Text(channel.name, color = Color.White, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(12.dp))
+        AndroidView(
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            factory = { ctx -> PlayerView(ctx).apply { this.player = player; useController = true } },
+            update = { it.player = player }
+        )
+    }
+}
+
+private fun parseM3u(text: String): List<Channel> {
+    val result = mutableListOf<Channel>()
+    var name = ""
+    var group = "General"
+    var logo: String? = null
+    text.lineSequence().forEach { raw ->
+        val line = raw.trim()
+        when {
+            line.startsWith("#EXTINF", true) -> {
+                name = line.substringAfterLast(',', "Canal").trim().ifBlank { "Canal" }
+                group = Regex("""group-title="([^"]*)"""").find(line)?.groupValues?.getOrNull(1)?.ifBlank { "General" } ?: "General"
+                logo = Regex("""tvg-logo="([^"]*)"""").find(line)?.groupValues?.getOrNull(1)
+            }
+            line.isNotEmpty() && !line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://")) -> {
+                result += Channel(name.ifBlank { "Canal ${result.size + 1}" }, line, group, logo)
+                name = ""
+                group = "General"
+                logo = null
+            }
+        }
+    }
+    return result
+}

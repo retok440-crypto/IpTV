@@ -35,10 +35,6 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -52,9 +48,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -66,10 +59,23 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalView
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.common.Format
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -405,46 +411,116 @@ private fun ChannelRow(channel: Channel, focusRequester: FocusRequester? = null,
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = context as? ComponentActivity
-
-    // LibVLC utiliza la salida multimedia nativa de Android. No fijamos
-    // altavoz, HDMI ni Bluetooth: Android conserva la ruta seleccionada.
-    val libVlc = remember(context) {
-        LibVLC(context, arrayListOf("--network-caching=1500", "--http-reconnect"))
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
-    val player = remember(libVlc) { MediaPlayer(libVlc) }
+    val mediaAudioAttributes = remember {
+        AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+    }
+    val player = remember(channel.url) {
+        // Solo anunciamos capacidad PCM al reproductor: AC3/EAC3 deben pasar
+        // por un decodificador MediaCodec y nunca salir como bitstream passthrough.
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                Log.i("IpTV-Audio", "Salida PCM forzada; passthrough deshabilitado y FFmpeg preferido para AC3/EAC3")
+                @Suppress("DEPRECATION")
+                return DefaultAudioSink.Builder()
+                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory).build().apply {
+            // No se fija speaker/HDMI/Bluetooth: Android elige la ruta multimedia activa.
+            setAudioAttributes(mediaAudioAttributes, true)
+            volume = 1f
+            setMediaItem(MediaItem.fromUri(channel.url))
+            prepare()
+            playWhenReady = true
+        }
+    }
 
-    var playing by remember { mutableStateOf(false) }
-    var buffering by remember { mutableStateOf(true) }
-    var currentTime by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
-    var selectedAudioTrack by remember { mutableIntStateOf(-1) }
-    var audioMenuOpen by remember { mutableStateOf(false) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    // Diagnóstico de audio y selección automática de decodificador alternativo.
+    DisposableEffect(player, channel.url) {
+        val audioDiagnostics = object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                Log.i(
+                    "IpTV-Audio",
+                    "Pista recibida: mime=${format.sampleMimeType}, codecs=${format.codecs}, " +
+                        "canales=${format.channelCount}, sampleRate=${format.sampleRate}, bitrate=${format.bitrate}"
+                )
+            }
 
-    DisposableEffect(player) {
-        player.setEventListener { event ->
-            when (event.type) {
-                MediaPlayer.Event.Playing -> {
-                    playing = true
-                    buffering = false
-                    errorMessage = null
-                }
-                MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> playing = false
-                MediaPlayer.Event.EncounteredError -> {
-                    buffering = false
-                    errorMessage = "No se pudo reproducir este canal"
-                    Log.e("IpTV-VLC", "Error de LibVLC al reproducir: ${channel.url}")
-                }
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                Log.i("IpTV-Audio", "Decodificador de audio activo: $decoderName")
+            }
+
+            override fun onPlayerError(
+                eventTime: AnalyticsListener.EventTime,
+                error: PlaybackException
+            ) {
+                Log.e(
+                    "IpTV-Audio",
+                    "Error del reproductor: code=${error.errorCode}, message=${error.message}",
+                    error
+                )
             }
         }
-        onDispose { player.setEventListener(null) }
+        player.addAnalyticsListener(audioDiagnostics)
+        onDispose { player.removeAnalyticsListener(audioDiagnostics) }
+    }
+
+    // Detecta las salidas disponibles y permite que el sistema vuelva a enrutar
+    // la pista multimedia cuando se conecta/desconecta una barra o dispositivo.
+    DisposableEffect(player, audioManager) {
+        fun logOutputs(reason: String) {
+            val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .joinToString { device ->
+                    "${device.productName}(type=${device.type}, id=${device.id})"
+                }
+            Log.i("IpTV-Audio", "$reason; salidas detectadas: $outputs")
+            // Reaplica los atributos multimedia; nunca selecciona un dispositivo concreto.
+            player.setAudioAttributes(mediaAudioAttributes, true)
+            player.volume = 1f
+        }
+
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                logOutputs("Salida de audio conectada")
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                logOutputs("Salida de audio desconectada")
+            }
+        }
+
+        logOutputs("Inicio del reproductor")
+        audioManager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+        onDispose {
+            audioManager.unregisterAudioDeviceCallback(callback)
+        }
     }
 
     DisposableEffect(view, activity) {
@@ -462,147 +538,30 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             }
         }
     }
-
-    LaunchedEffect(player, channel.url) {
-        buffering = true
-        errorMessage = null
-        runCatching {
-            val media = Media(libVlc, Uri.parse(channel.url))
-            media.addOption(":network-caching=1500")
-            player.media = media
-            media.release()
-            player.play()
-            Log.i("IpTV-VLC", "LibVLC inició reproducción: ${channel.url}")
-        }.onFailure {
-            buffering = false
-            errorMessage = it.message ?: "Error al abrir el canal"
-            Log.e("IpTV-VLC", "No se pudo iniciar LibVLC", it)
-        }
+    DisposableEffect(player) {
+        onDispose { player.release() }
     }
 
-    LaunchedEffect(player) {
-        while (true) {
-            currentTime = runCatching { player.time.coerceAtLeast(0L) }.getOrDefault(0L)
-            duration = runCatching { player.length.coerceAtLeast(0L) }.getOrDefault(0L)
-            playing = runCatching { player.isPlaying }.getOrDefault(false)
-            val tracks = runCatching {
-                player.audioTracks?.filter { it.id >= 0 }?.map { it.id to it.name }.orEmpty()
-            }.getOrDefault(emptyList())
-            if (tracks != audioTracks) audioTracks = tracks
-            selectedAudioTrack = runCatching { player.audioTrack }.getOrDefault(-1)
-            kotlinx.coroutines.delay(500)
-        }
-    }
-
-    DisposableEffect(player, libVlc) {
-        onDispose {
-            runCatching { player.stop() }
-            runCatching { player.detachViews() }
-            runCatching { player.release() }
-            runCatching { libVlc.release() }
-        }
-    }
-
-    Box(
-        Modifier.fillMaxSize().background(Color.Black)
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && (event.key == Key.Back || event.key == Key.Escape)) {
-                    onBack()
-                    true
-                } else false
-            }
-    ) {
+    Box(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && (event.key == Key.Back || event.key == Key.Escape)) {
+            onBack()
+            true
+        } else false
+    }) {
         AndroidView(
-            modifier = Modifier.fillMaxSize().clickable { controlsVisible = !controlsVisible },
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                VLCVideoLayout(ctx).apply {
+                PlayerView(ctx).apply {
+                    this.player = player
+                    useController = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                     keepScreenOn = true
-                    player.attachViews(this, null, false, false)
                 }
-            }
+            },
+            update = { it.player = player }
         )
-
-        if (controlsVisible) {
-            Column(
-                Modifier.fillMaxSize().background(Color(0x66000000)).padding(18.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Volver", tint = Color.White)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(channel.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Box {
-                        IconButton(onClick = { audioMenuOpen = true }, enabled = audioTracks.isNotEmpty()) {
-                            Icon(Icons.Filled.Audiotrack, contentDescription = "Pistas de audio", tint = Color.White)
-                        }
-                        DropdownMenu(expanded = audioMenuOpen, onDismissRequest = { audioMenuOpen = false }) {
-                            audioTracks.forEach { (id, name) ->
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    onClick = {
-                                        player.setAudioTrack(id)
-                                        selectedAudioTrack = id
-                                        audioMenuOpen = false
-                                    },
-                                    trailingIcon = {
-                                        if (id == selectedAudioTrack) Text("✓", color = Color(0xFF39D98A))
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (buffering) {
-                        CircularProgressIndicator(color = Color(0xFF39D98A))
-                        Spacer(Modifier.height(10.dp))
-                        Text("Conectando al canal…", color = Color.White)
-                    }
-                    if (errorMessage != null) Text(errorMessage!!, color = Color.White)
-                    IconButton(
-                        onClick = { if (playing) player.pause() else player.play() },
-                        modifier = Modifier.size(68.dp)
-                    ) {
-                        Icon(
-                            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (playing) "Pausar" else "Reproducir",
-                            tint = Color.White,
-                            modifier = Modifier.size(52.dp)
-                        )
-                    }
-                }
-
-                Column {
-                    if (duration > 0L) {
-                        Slider(
-                            value = (currentTime.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
-                            onValueChange = { fraction -> currentTime = (duration * fraction).toLong() },
-                            onValueChangeFinished = { player.time = currentTime }
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatPlayerTime(currentTime), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                            Text(formatPlayerTime(duration), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                        }
-                    } else {
-                        Text("Transmisión en vivo", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    }
-                    Text("Motor LibVLC · audio administrado por Android", color = Color(0xFFCDD5DD), style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
     }
-}
-
-private fun formatPlayerTime(milliseconds: Long): String {
-    val totalSeconds = (milliseconds / 1000L).coerceAtLeast(0L)
-    val hours = totalSeconds / 3600L
-    val minutes = (totalSeconds % 3600L) / 60L
-    val seconds = totalSeconds % 60L
-    return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds)
-    else "%02d:%02d".format(minutes, seconds)
 }
 
 private fun parseM3u(text: String): List<Channel> {

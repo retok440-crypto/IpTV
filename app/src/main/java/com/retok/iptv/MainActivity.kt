@@ -1,6 +1,7 @@
 package com.retok.iptv
 
 import android.net.Uri
+import android.util.Base64
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,9 +54,14 @@ private fun IpTvApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf("Inicio") }
-    var channels by remember { mutableStateOf(listOf<Channel>()) }
+    var channels by remember {
+        mutableStateOf(runCatching {
+            val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
+            Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
+        }.getOrDefault(emptyList()))
+    }
     var selected by remember { mutableStateOf<Channel?>(null) }
-    var message by remember { mutableStateOf("Importa una lista M3U para comenzar") }
+    var message by remember { mutableStateOf("Lista inicial: canales disponibles") }
     var search by remember { mutableStateOf("") }
 
     val picker = rememberLauncherForActivityResult(

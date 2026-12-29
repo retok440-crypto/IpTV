@@ -1,6 +1,7 @@
 package com.retok.iptv
 
 import android.net.Uri
+import android.content.Context
 import android.util.Base64
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -54,6 +55,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URL
@@ -77,34 +80,73 @@ private fun IpTvApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf("Inicio") }
+    val cache = remember { context.getSharedPreferences("iptv_cache", Context.MODE_PRIVATE) }
     var channels by remember {
-        mutableStateOf(runCatching {
-            val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
-            Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
-        }.getOrDefault(emptyList()))
+        mutableStateOf(
+            cache.getString("canales", null)?.let(::parseM3u) ?: runCatching {
+                val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
+                Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
+            }.getOrDefault(emptyList())
+        )
     }
-    var movies by remember { mutableStateOf(emptyList<Channel>()) }
-    var series by remember { mutableStateOf(emptyList<Channel>()) }
+    var movies by remember { mutableStateOf(cache.getString("peliculas", null)?.let(::parseM3u) ?: emptyList()) }
+    var series by remember { mutableStateOf(cache.getString("series", null)?.let(::parseM3u) ?: emptyList()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
-    var message by remember { mutableStateOf("Cargando listas de GitHub…") }
+    var isUpdating by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
 
     BackHandler(enabled = selected != null) { selected = null }
 
-    LaunchedEffect(Unit) {
-        val result = withContext(Dispatchers.IO) {
-            suspend fun load(path: String): List<Channel> = runCatching {
-                URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/$path")
-                    .openConnection().apply { connectTimeout = 10000; readTimeout = 15000 }
-                    .getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    .let(::parseM3u)
-            }.getOrDefault(emptyList())
-            Triple(load("canales.m3u"), load("peliculas.m3u"), load("series.m3u"))
+    fun updateLists() {
+        if (isUpdating) return
+        scope.launch {
+            isUpdating = true
+            message = "Actualizando listas…"
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    suspend fun download(path: String): String? = runCatching {
+                        URL("https://raw.githubusercontent.com/retok440-crypto/IpTV/main/$path")
+                            .openConnection().apply { connectTimeout = 10000; readTimeout = 15000 }
+                            .getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrNull()
+                    coroutineScope {
+                        val tv = async { download("canales.m3u") }
+                        val movieList = async { download("peliculas.m3u") }
+                        val seriesList = async { download("series.m3u") }
+                        Triple(tv.await(), movieList.await(), seriesList.await())
+                    }
+                }
+                var updated = 0
+                val editor = cache.edit()
+                result.first?.let { raw ->
+                    val parsed = parseM3u(raw)
+                    if (parsed.isNotEmpty()) channels = parsed
+                    editor.putString("canales", raw)
+                    updated++
+                }
+                result.second?.let { raw ->
+                    movies = parseM3u(raw)
+                    editor.putString("peliculas", raw)
+                    updated++
+                }
+                result.third?.let { raw ->
+                    series = parseM3u(raw)
+                    editor.putString("series", raw)
+                    updated++
+                }
+                editor.apply()
+                message = if (updated == 3) {
+                    "Actualizado · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
+                } else if (updated > 0) {
+                    "Se actualizaron $updated de 3 listas · las demás se conservaron"
+                } else {
+                    "No se pudo conectar · se conservaron las listas guardadas"
+                }
+            } finally {
+                isUpdating = false
+            }
         }
-        if (result.first.isNotEmpty()) channels = result.first
-        movies = result.second
-        series = result.third
-        message = "GitHub actualizado · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -187,7 +229,22 @@ private fun IpTvApp() {
                                 Spacer(Modifier.height(20.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
-                                    HomeTile("Lista", if (channels.isEmpty()) "Sin importar" else "Cargada", Modifier.weight(1f)) { picker.launch(arrayOf("*/*")) }
+                                    HomeTile("Películas", movies.size.toString(), Modifier.weight(1f)) { section = "Películas" }
+                                    HomeTile("Series", series.size.toString(), Modifier.weight(1f)) { section = "Series" }
+                                }
+                                Spacer(Modifier.height(18.dp))
+                                Button(
+                                    onClick = { updateLists() },
+                                    enabled = !isUpdating,
+                                    modifier = Modifier.fillMaxWidth().height(52.dp).focusable()
+                                ) {
+                                    if (isUpdating) {
+                                        CircularProgressIndicator(modifier = Modifier.size(19.dp), strokeWidth = 2.dp, color = Color.Black)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("Actualizando listas…")
+                                    } else {
+                                        Text("Actualizar listas")
+                                    }
                                 }
                             }
                             "TV en vivo", "Películas", "Series" -> {

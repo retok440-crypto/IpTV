@@ -40,6 +40,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +111,8 @@ private fun IpTvApp() {
     var movies by remember { mutableStateOf(cache.getString("peliculas", null)?.let(::parseM3u) ?: emptyList()) }
     var series by remember { mutableStateOf(cache.getString("series", null)?.let(::parseM3u) ?: emptyList()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
+    var returnFocusUrl by remember { mutableStateOf<String?>(null) }
+    val restoreFocusRequester = remember { FocusRequester() }
     var isUpdating by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
@@ -119,6 +124,14 @@ private fun IpTvApp() {
     }
 
     BackHandler(enabled = selected != null) { selected = null }
+
+    LaunchedEffect(selected, section, returnFocusUrl) {
+        if (selected == null && returnFocusUrl != null) {
+            withFrameNanos { }
+            runCatching { restoreFocusRequester.requestFocus() }
+            returnFocusUrl = null
+        }
+    }
 
     fun updateLists() {
         if (isUpdating) return
@@ -239,7 +252,7 @@ private fun IpTvApp() {
                                 icon = { Icon(icon, contentDescription = label) },
                                 label = { Text(label) },
                                 alwaysShowLabel = false,
-                                modifier = Modifier.focusable()
+                                modifier = Modifier
                             )
                         }
                     }
@@ -250,7 +263,7 @@ private fun IpTvApp() {
                                 Text(section, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                 Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA8B7))
                             }
-                            Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.focusable()) {
+                            Button(onClick = { picker.launch(arrayOf("*/*")) }) {
                                 Text("Importar M3U")
                             }
                         }
@@ -300,7 +313,9 @@ private fun IpTvApp() {
                                     }) }
                                 )
                                 Spacer(Modifier.height(10.dp))
-                                val visible = catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                                val visible = remember(catalog, search) {
+                                    catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                                }
                                 if (visible.isEmpty()) {
                                     EmptyPanel(when (section) {
                                         "TV en vivo" -> if (channels.isEmpty()) "Importa una lista M3U para mostrar tus canales." else "No hay resultados."
@@ -313,7 +328,15 @@ private fun IpTvApp() {
                                         contentPadding = PaddingValues(bottom = 24.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        items(visible) { item -> ChannelRow(item) { selected = item } }
+                                        items(visible, key = { it.url }, contentType = { "channel" }) { item ->
+                                            ChannelRow(
+                                                channel = item,
+                                                focusRequester = if (item.url == returnFocusUrl) restoreFocusRequester else null
+                                            ) {
+                                                returnFocusUrl = item.url
+                                                selected = item
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -356,14 +379,14 @@ private fun EmptyPanel(text: String) {
 }
 
 @Composable
-private fun ChannelRow(channel: Channel, onClick: () -> Unit) {
+private fun ChannelRow(channel: Channel, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     Card(
         modifier = Modifier.fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .border(if (focused) 2.dp else 0.dp, if (focused) Color(0xFF39D98A) else Color.Transparent, RoundedCornerShape(14.dp))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .focusable(interactionSource = interaction),
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF17212C)),
         shape = RoundedCornerShape(14.dp)
     ) {

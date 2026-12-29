@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.retok.iptv"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.retok.iptv"

@@ -60,6 +60,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.AnalyticsListener
+import androidx.media3.common.Format
+import androidx.media3.common.PlaybackException
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -395,7 +399,9 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             .build()
     }
     val player = remember(channel.url) {
-        ExoPlayer.Builder(context).build().apply {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory).build().apply {
             // No se fija speaker/HDMI/Bluetooth: Android elige la ruta multimedia activa.
             setAudioAttributes(mediaAudioAttributes, true)
             volume = 1f
@@ -403,6 +409,45 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             prepare()
             playWhenReady = true
         }
+    }
+
+    // Diagnóstico de audio y selección automática de decodificador alternativo.
+    DisposableEffect(player, channel.url) {
+        val audioDiagnostics = object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                Log.i(
+                    "IpTV-Audio",
+                    "Pista recibida: mime=${format.sampleMimeType}, codecs=${format.codecs}, " +
+                        "canales=${format.channelCount}, sampleRate=${format.sampleRate}, bitrate=${format.bitrate}"
+                )
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                Log.i("IpTV-Audio", "Decodificador de audio activo: $decoderName")
+            }
+
+            override fun onPlayerError(
+                eventTime: AnalyticsListener.EventTime,
+                error: PlaybackException
+            ) {
+                Log.e(
+                    "IpTV-Audio",
+                    "Error del reproductor: code=${error.errorCode}, message=${error.message}",
+                    error
+                )
+            }
+        }
+        player.addAnalyticsListener(audioDiagnostics)
+        onDispose { player.removeAnalyticsListener(audioDiagnostics) }
     }
 
     // Detecta las salidas disponibles y permite que el sistema vuelva a enrutar

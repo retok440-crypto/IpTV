@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.exoplayer.ExoPlayer
@@ -379,6 +381,16 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val activity = context as? ComponentActivity
     val player = remember(channel.url) {
         ExoPlayer.Builder(context).build().apply {
+            // Declara la reproducción como contenido multimedia para que Android TV
+            // enrute el audio correctamente y gestione el foco de audio del sistema.
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            volume = 1f
             setMediaItem(MediaItem.fromUri(channel.url))
             prepare()
             playWhenReady = true

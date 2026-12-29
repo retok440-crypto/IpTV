@@ -3,6 +3,9 @@ package com.retok.iptv
 import android.net.Uri
 import android.content.Context
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import coil.compose.AsyncImage
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -65,7 +68,8 @@ private data class Channel(
     val name: String,
     val url: String,
     val group: String = "General",
-    val logo: String? = null
+    val logo: String? = null,
+    val tvgId: String? = null
 )
 
 class MainActivity : ComponentActivity() {
@@ -95,6 +99,10 @@ private fun IpTvApp() {
     var isUpdating by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
+    var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
+    if (logoCatalog.isNotEmpty()) {
+        channels = remember(channels, logoCatalog) { channels.map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) } }
+    }
 
     BackHandler(enabled = selected != null) { selected = null }
 
@@ -114,32 +122,44 @@ private fun IpTvApp() {
                         val tv = async { download("canales.m3u") }
                         val movieList = async { download("peliculas.m3u") }
                         val seriesList = async { download("series.m3u") }
-                        Triple(tv.await(), movieList.await(), seriesList.await())
+                        val channelData = async { download("https://iptv-org.github.io/api/channels.json") }
+                        val logoData = async { download("https://iptv-org.github.io/api/logos.json") }
+                        Triple(tv.await(), movieList.await(), seriesList.await()) to (channelData.await() to logoData.await())
                     }
                 }
                 var updated = 0
                 val editor = cache.edit()
-                result.first?.let { raw ->
+                val playlistResult = result.first
+                val catalogResult = result.second
+                if (catalogResult.first != null && catalogResult.second != null) {
+                    val freshCatalog = buildLogoCatalog(catalogResult.first!!, catalogResult.second!!)
+                    if (freshCatalog.isNotEmpty()) {
+                        logoCatalog = freshCatalog
+                        editor.putString("logo_catalog", JSONObject(freshCatalog).toString())
+                        updated++
+                    }
+                }
+                playlistResult.first?.let { raw ->
                     val parsed = parseM3u(raw)
                     if (parsed.isNotEmpty()) channels = parsed
                     editor.putString("canales", raw)
                     updated++
                 }
-                result.second?.let { raw ->
+                playlistResult.second?.let { raw ->
                     movies = parseM3u(raw)
                     editor.putString("peliculas", raw)
                     updated++
                 }
-                result.third?.let { raw ->
+                playlistResult.third?.let { raw ->
                     series = parseM3u(raw)
                     editor.putString("series", raw)
                     updated++
                 }
                 editor.apply()
-                message = if (updated == 3) {
-                    "Actualizado · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios"
+                message = if (updated >= 3) {
+                    "Actualizado · ${channels.size} canales · ${movies.size} películas · ${series.size} series/episodios · logos listos"
                 } else if (updated > 0) {
-                    "Se actualizaron $updated de 3 listas · las demás se conservaron"
+                    "Se actualizaron $updated elementos · lo demás se conservó"
                 } else {
                     "No se pudo conectar · se conservaron las listas guardadas"
                 }
@@ -333,8 +353,11 @@ private fun ChannelRow(channel: Channel, onClick: () -> Unit) {
         shape = RoundedCornerShape(14.dp)
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).background(Color(0xFF263442), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.LiveTv, contentDescription = null, tint = Color(0xFF39D98A))
+            Box(Modifier.size(54.dp).background(Color(0xFF263442), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.LiveTv, contentDescription = null, tint = Color(0xFF39D98A), modifier = Modifier.size(26.dp))
+                if (!channel.logo.isNullOrBlank()) {
+                    AsyncImage(model = channel.logo, contentDescription = "Logo ${channel.name}", modifier = Modifier.size(48.dp))
+                }
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -405,6 +428,7 @@ private fun parseM3u(text: String): List<Channel> {
     var name = ""
     var group = "General"
     var logo: String? = null
+    var tvgId: String? = null
     text.lineSequence().forEach { raw ->
         val line = raw.trim()
         when {
@@ -412,14 +436,62 @@ private fun parseM3u(text: String): List<Channel> {
                 name = line.substringAfterLast(',', "Canal").trim().ifBlank { "Canal" }
                 group = Regex("""group-title="([^"]*)"""").find(line)?.groupValues?.getOrNull(1)?.ifBlank { "General" } ?: "General"
                 logo = Regex("""tvg-logo="([^"]*)"""").find(line)?.groupValues?.getOrNull(1)
+                tvgId = Regex("""tvg-id="([^"]*)"""").find(line)?.groupValues?.getOrNull(1)
             }
             line.isNotEmpty() && !line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://")) -> {
-                result += Channel(name.ifBlank { "Canal ${result.size + 1}" }, line, group, logo)
+                result += Channel(name.ifBlank { "Canal ${result.size + 1}" }, line, group, logo, tvgId)
                 name = ""
                 group = "General"
                 logo = null
+                tvgId = null
             }
         }
     }
     return result
+}
+
+
+private fun normalizeChannelName(value: String): String =
+    value.lowercase().replace(Regex("[^a-z0-9áéíóúñ]+"), " ").trim().replace(Regex("\\s+"), " ")
+
+private fun loadLogoCatalog(raw: String?): Map<String, String> = runCatching {
+    if (raw.isNullOrBlank()) emptyMap() else {
+        val json = JSONObject(raw)
+        json.keys().asSequence().associateWith { json.getString(it) }
+    }
+}.getOrDefault(emptyMap())
+
+private fun buildLogoCatalog(channelsRaw: String, logosRaw: String): Map<String, String> = runCatching {
+    val channelRows = JSONArray(channelsRaw)
+    val logoRows = JSONArray(logosRaw)
+    val namesById = mutableMapOf<String, String>()
+    val mexicoIds = mutableSetOf<String>()
+    for (i in 0 until channelRows.length()) {
+        val row = channelRows.getJSONObject(i)
+        val id = row.optString("id")
+        if (id.isBlank()) continue
+        namesById[id] = row.optString("name")
+        if (row.optString("country").equals("MX", true)) mexicoIds += id
+    }
+    val selected = mutableListOf<Triple<Boolean, String, String>>()
+    for (i in 0 until logoRows.length()) {
+        val row = logoRows.getJSONObject(i)
+        val id = row.optString("channel")
+        val url = row.optString("url")
+        if (id.isBlank() || url.isBlank() || !(url.startsWith("https://") || url.startsWith("http://"))) continue
+        selected += Triple(id in mexicoIds, id, url)
+    }
+    val result = linkedMapOf<String, String>()
+    selected.sortedByDescending { it.first }.forEach { (_, id, url) ->
+        result.putIfAbsent("id:$id", url)
+        val name = namesById[id].orEmpty()
+        if (name.isNotBlank()) result.putIfAbsent("name:${normalizeChannelName(name)}", url)
+    }
+    result
+}.getOrDefault(emptyMap())
+
+private fun findLogo(channel: Channel, catalog: Map<String, String>): String? {
+    val byId = channel.tvgId?.takeIf { it.isNotBlank() }?.let { catalog["id:$it"] }
+    if (byId != null) return byId
+    return catalog["name:${normalizeChannelName(channel.name)}"]
 }

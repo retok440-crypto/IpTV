@@ -45,7 +45,7 @@ jobs:
           JOBS: "2"
         run: |
           cd third_party/ijkplayer
-          printf '\n--enable-decoder=mp2\n--enable-decoder=mp2float\n' >> android/contrib/ffmpeg6/arm64.flags
+          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
           python3 - <<'PY'
           from pathlib import Path
           p = Path("android/contrib/compile-ffmpeg6.sh")

@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,8 +67,11 @@ private fun IpTvApp() {
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
     var search by remember { mutableStateOf("") }
+    var searchEditing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     val firstChannelFocus = remember { FocusRequester() }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(Unit) {
         val raw = withContext(Dispatchers.IO) {
@@ -124,7 +128,18 @@ private fun IpTvApp() {
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .focusRequester(searchFocusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown &&
+                                (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                            ) {
+                                searchEditing = true
+                                keyboardController?.show()
+                                true
+                            } else false
+                        },
+                    readOnly = !searchEditing,
                     singleLine = true,
                     label = { Text("Buscar canal") }
                 )

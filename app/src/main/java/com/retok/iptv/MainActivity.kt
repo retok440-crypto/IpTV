@@ -66,10 +66,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalView
-import org.videolan.libvlc.LibVLC
-import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
+import tv.danmaku.ijk.media.player.IjkMediaPlayer
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -271,7 +270,7 @@ private fun IpTvApp() {
                             "Inicio" -> {
                                 Text("Tu entretenimiento, en un solo lugar.", color = Color.White, style = MaterialTheme.typography.titleLarge)
                                 Spacer(Modifier.height(12.dp))
-                                Text("Carga una lista M3U para ver tus canales. La reproducción utiliza Media3 y admite HLS cuando el proveedor lo permite.", color = Color(0xFF9AA8B7))
+                                Text("Carga una lista M3U para ver tus canales. Reproducción con FFmpeg/IJK y decodificación de vídeo por MediaCodec.", color = Color(0xFF9AA8B7))
                                 Spacer(Modifier.height(20.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
@@ -410,42 +409,27 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = context as? ComponentActivity
-
-    // LibVLC utiliza la salida multimedia nativa de Android. No fijamos
-    // altavoz, HDMI ni Bluetooth: Android conserva la ruta seleccionada.
-    val libVlc = remember(context) {
-        LibVLC(context, arrayListOf("--network-caching=1500", "--http-reconnect"))
+    val player = remember {
+        IjkMediaPlayer().apply {
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 0L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 2_000_000L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 2_000_000L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "timeout", 15_000_000L)
+            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1L)
+            setScreenOnWhilePlaying(true)
+        }
     }
-    val player = remember(libVlc) { MediaPlayer(libVlc) }
-
     var playing by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var currentTime by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
-    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
-    var selectedAudioTrack by remember { mutableIntStateOf(-1) }
-    var audioMenuOpen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(player) {
-        player.setEventListener { event ->
-            when (event.type) {
-                MediaPlayer.Event.Playing -> {
-                    playing = true
-                    buffering = false
-                    errorMessage = null
-                }
-                MediaPlayer.Event.Paused, MediaPlayer.Event.Stopped -> playing = false
-                MediaPlayer.Event.EncounteredError -> {
-                    buffering = false
-                    errorMessage = "No se pudo reproducir este canal"
-                    Log.e("IpTV-VLC", "Error de LibVLC al reproducir: ${channel.url}")
-                }
-            }
-        }
-        onDispose { player.setEventListener(null) }
-    }
+    var prepared by remember { mutableStateOf(false) }
 
     DisposableEffect(view, activity) {
         val window = activity?.window
@@ -462,66 +446,103 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             }
         }
     }
-
+    DisposableEffect(player) {
+        player.setOnPreparedListener {
+            prepared = true
+            buffering = false
+            errorMessage = null
+            runCatching { player.start() }.onFailure {
+                errorMessage = it.message ?: "No se pudo iniciar el vídeo"
+                Log.e("IpTV-IJK", "start() falló", it)
+            }
+        }
+        player.setOnInfoListener { _, what, _ ->
+            when (what) {
+                IjkMediaPlayer.MEDIA_INFO_BUFFERING_START -> buffering = true
+                IjkMediaPlayer.MEDIA_INFO_BUFFERING_END, IjkMediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> buffering = false
+            }
+            true
+        }
+        player.setOnErrorListener { _, what, extra ->
+            buffering = false
+            errorMessage = "Error del reproductor ($what/$extra)"
+            Log.e("IpTV-IJK", "Error IJK what=$what extra=$extra")
+            true
+        }
+        onDispose {
+            runCatching { player.setOnPreparedListener(null) }
+            runCatching { player.setOnInfoListener(null) }
+            runCatching { player.setOnErrorListener(null) }
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+    }
     LaunchedEffect(player, channel.url) {
         buffering = true
         errorMessage = null
-        runCatching {
-            val media = Media(libVlc, Uri.parse(channel.url))
-            media.addOption(":network-caching=1500")
-            player.media = media
-            media.release()
-            player.play()
-            Log.i("IpTV-VLC", "LibVLC inició reproducción: ${channel.url}")
-        }.onFailure {
+        prepared = false
+        try {
+            player.setDataSource(channel.url)
+            player.prepareAsync()
+            Log.i("IpTV-IJK", "IJK/FFmpeg abriendo canal")
+        } catch (e: Exception) {
             buffering = false
-            errorMessage = it.message ?: "Error al abrir el canal"
-            Log.e("IpTV-VLC", "No se pudo iniciar LibVLC", it)
+            errorMessage = e.message ?: "No se pudo abrir el canal"
+            Log.e("IpTV-IJK", "No se pudo preparar el canal", e)
         }
     }
-
-    LaunchedEffect(player) {
+    LaunchedEffect(player, prepared) {
         while (true) {
-            currentTime = runCatching { player.time.coerceAtLeast(0L) }.getOrDefault(0L)
-            duration = runCatching { player.length.coerceAtLeast(0L) }.getOrDefault(0L)
-            playing = runCatching { player.isPlaying }.getOrDefault(false)
-            val tracks = runCatching {
-                player.audioTracks?.filter { it.id >= 0 }?.map { it.id to it.name }.orEmpty()
-            }.getOrDefault(emptyList())
-            if (tracks != audioTracks) audioTracks = tracks
-            selectedAudioTrack = runCatching { player.audioTrack }.getOrDefault(-1)
+            if (prepared) {
+                currentTime = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(currentTime)
+                duration = runCatching { player.duration.coerceAtLeast(0L) }.getOrDefault(duration)
+                playing = runCatching { player.isPlaying }.getOrDefault(false)
+            }
             kotlinx.coroutines.delay(500)
         }
     }
-
-    DisposableEffect(player, libVlc) {
-        onDispose {
-            runCatching { player.stop() }
-            runCatching { player.detachViews() }
-            runCatching { player.release() }
-            runCatching { libVlc.release() }
-        }
-    }
-
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && (event.key == Key.Back || event.key == Key.Escape)) {
-                    onBack()
-                    true
-                } else false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.Back, Key.Escape -> { onBack(); true }
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() }
+                        true
+                    }
+                    Key.DirectionLeft -> {
+                        if (prepared && duration > 0L) runCatching { player.seekTo((currentTime - 10_000L).coerceAtLeast(0L)) }
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        if (prepared && duration > 0L) runCatching { player.seekTo((currentTime + 10_000L).coerceAtMost(duration)) }
+                        true
+                    }
+                    else -> false
+                }
             }
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize().clickable { controlsVisible = !controlsVisible },
             factory = { ctx ->
-                VLCVideoLayout(ctx).apply {
+                SurfaceView(ctx).apply {
                     keepScreenOn = true
-                    player.attachViews(this, null, false, false)
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            runCatching { player.setDisplay(holder) }
+                                .onFailure { Log.e("IpTV-IJK", "No se pudo asociar Surface", it) }
+                        }
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            runCatching { player.setDisplay(holder) }
+                        }
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            runCatching { player.setDisplay(null as SurfaceHolder?) }
+                        }
+                    })
                 }
             }
         )
-
         if (controlsVisible) {
             Column(
                 Modifier.fillMaxSize().background(Color(0x66000000)).padding(18.dp),
@@ -533,28 +554,7 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(channel.name, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Box {
-                        IconButton(onClick = { audioMenuOpen = true }, enabled = audioTracks.isNotEmpty()) {
-                            Icon(Icons.Filled.Audiotrack, contentDescription = "Pistas de audio", tint = Color.White)
-                        }
-                        DropdownMenu(expanded = audioMenuOpen, onDismissRequest = { audioMenuOpen = false }) {
-                            audioTracks.forEach { (id, name) ->
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    onClick = {
-                                        player.setAudioTrack(id)
-                                        selectedAudioTrack = id
-                                        audioMenuOpen = false
-                                    },
-                                    trailingIcon = {
-                                        if (id == selectedAudioTrack) Text("✓", color = Color(0xFF39D98A))
-                                    }
-                                )
-                            }
-                        }
-                    }
                 }
-
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (buffering) {
                         CircularProgressIndicator(color = Color(0xFF39D98A))
@@ -563,8 +563,9 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                     }
                     if (errorMessage != null) Text(errorMessage!!, color = Color.White)
                     IconButton(
-                        onClick = { if (playing) player.pause() else player.play() },
-                        modifier = Modifier.size(68.dp)
+                        onClick = { if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() } },
+                        modifier = Modifier.size(68.dp),
+                        enabled = prepared
                     ) {
                         Icon(
                             if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -574,13 +575,12 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                         )
                     }
                 }
-
                 Column {
                     if (duration > 0L) {
                         Slider(
                             value = (currentTime.toFloat() / duration.toFloat()).coerceIn(0f, 1f),
                             onValueChange = { fraction -> currentTime = (duration * fraction).toLong() },
-                            onValueChangeFinished = { player.time = currentTime }
+                            onValueChangeFinished = { if (prepared) runCatching { player.seekTo(currentTime) } }
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(formatPlayerTime(currentTime), color = Color.White, style = MaterialTheme.typography.labelSmall)
@@ -589,7 +589,7 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                     } else {
                         Text("Transmisión en vivo", color = Color.White, style = MaterialTheme.typography.labelSmall)
                     }
-                    Text("Motor LibVLC · audio administrado por Android", color = Color(0xFFCDD5DD), style = MaterialTheme.typography.labelSmall)
+                    Text("FFmpeg/IJK · MediaCodec · salida PCM por AudioTrack", color = Color(0xFFCDD5DD), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

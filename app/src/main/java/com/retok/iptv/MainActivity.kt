@@ -428,8 +428,21 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
     var currentTime by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var controlsEpoch by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var prepared by remember { mutableStateOf(false) }
+
+    fun revealControls() {
+        controlsVisible = true
+        controlsEpoch++
+    }
+
+    LaunchedEffect(controlsVisible, controlsEpoch) {
+        if (controlsVisible) {
+            kotlinx.coroutines.delay(2000)
+            controlsVisible = false
+        }
+    }
 
     DisposableEffect(view, activity) {
         val window = activity?.window
@@ -508,14 +521,17 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                 when (event.key) {
                     Key.Back, Key.Escape -> { onBack(); true }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        revealControls()
                         if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() }
                         true
                     }
                     Key.DirectionLeft -> {
+                        revealControls()
                         if (prepared && duration > 0L) runCatching { player.seekTo((currentTime - 10_000L).coerceAtLeast(0L)) }
                         true
                     }
                     Key.DirectionRight -> {
+                        revealControls()
                         if (prepared && duration > 0L) runCatching { player.seekTo((currentTime + 10_000L).coerceAtMost(duration)) }
                         true
                     }
@@ -524,7 +540,7 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
             }
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize().clickable { controlsVisible = !controlsVisible },
+            modifier = Modifier.fillMaxSize().clickable { revealControls() },
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
@@ -563,7 +579,10 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                     }
                     if (errorMessage != null) Text(errorMessage!!, color = Color.White)
                     IconButton(
-                        onClick = { if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() } },
+                        onClick = {
+                            revealControls()
+                            if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() }
+                        },
                         modifier = Modifier.size(68.dp),
                         enabled = prepared
                     ) {

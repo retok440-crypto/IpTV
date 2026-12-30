@@ -113,6 +113,11 @@ private fun IpTvApp() {
     var isUpdating by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("Listas guardadas · pulsa Actualizar para buscar cambios") }
     var search by remember { mutableStateOf("") }
+    val refreshFocusRequester = remember { FocusRequester() }
+    val contentFocusRequester = remember { FocusRequester() }
+    val tabFocusRequesters = remember { List(3) { FocusRequester() } }
+    var navigationHasFocus by remember { mutableStateOf(false) }
+    var focusedTabIndex by remember { mutableIntStateOf(0) }
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
     LaunchedEffect(logoCatalog) {
         if (logoCatalog.isNotEmpty()) {
@@ -121,6 +126,11 @@ private fun IpTvApp() {
     }
 
     BackHandler(enabled = selected != null) { selected = null }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { refreshFocusRequester.requestFocus() }
+    }
 
     LaunchedEffect(selected, section, returnFocusUrl) {
         if (selected == null && returnFocusUrl != null) {
@@ -227,7 +237,44 @@ private fun IpTvApp() {
                     maxWidth >= 600.dp -> 24.dp
                     else -> 16.dp
                 }
-                Row(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionLeft -> {
+                                if (!navigationHasFocus) {
+                                    navigationHasFocus = true
+                                    focusedTabIndex = 0
+                                    runCatching { tabFocusRequesters[focusedTabIndex].requestFocus() }
+                                    true
+                                } else false
+                            }
+                            Key.DirectionUp, Key.DirectionDown -> {
+                                if (navigationHasFocus) {
+                                    focusedTabIndex = if (event.key == Key.DirectionDown)
+                                        (focusedTabIndex + 1).coerceAtMost(2)
+                                    else (focusedTabIndex - 1).coerceAtLeast(0)
+                                    section = listOf("TV en vivo", "Películas", "Series")[focusedTabIndex]
+                                    search = ""
+                                    runCatching { tabFocusRequesters[focusedTabIndex].requestFocus() }
+                                    true
+                                } else false
+                            }
+                            Key.DirectionRight -> {
+                                if (navigationHasFocus) {
+                                    navigationHasFocus = false
+                                    if (section == "TV en vivo" || section == "Películas" || section == "Series") {
+                                        runCatching { contentFocusRequester.requestFocus() }
+                                    } else {
+                                        runCatching { refreshFocusRequester.requestFocus() }
+                                    }
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    }
+                ) {
                     NavigationRail(
                         containerColor = Color(0xFF101720),
                         header = {
@@ -242,7 +289,7 @@ private fun IpTvApp() {
                             "Favoritos" to Icons.Filled.Favorite,
                             "Ajustes" to Icons.Filled.Settings
                         )
-                        entries.forEach { (label, icon) ->
+                        entries.forEachIndexed { index, (label, icon) ->
                             NavigationRailItem(
                                 selected = section == label,
                                 onClick = { section = label; search = "" },
@@ -250,6 +297,13 @@ private fun IpTvApp() {
                                 label = { Text(label) },
                                 alwaysShowLabel = false,
                                 modifier = Modifier
+                                    .then(if (index in 1..3) Modifier.focusRequester(tabFocusRequesters[index - 1]) else Modifier)
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused && index in 1..3) {
+                                            navigationHasFocus = true
+                                            focusedTabIndex = index - 1
+                                        }
+                                    }
                             )
                         }
                     }
@@ -260,8 +314,17 @@ private fun IpTvApp() {
                                 Text(section, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                 Text(message, style = MaterialTheme.typography.bodySmall, color = Color(0xFF9AA8B7))
                             }
-                            Button(onClick = { picker.launch(arrayOf("*/*")) }) {
-                                Text("Importar M3U")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) {
+                                    Text("Importar M3U")
+                                }
+                                Button(
+                                    onClick = { updateLists() },
+                                    enabled = !isUpdating,
+                                    modifier = Modifier.focusRequester(refreshFocusRequester)
+                                ) {
+                                    Text(if (isUpdating) "Actualizando…" else "Actualizar")
+                                }
                             }
                         }
                         Spacer(Modifier.height(20.dp))
@@ -301,7 +364,7 @@ private fun IpTvApp() {
                                 OutlinedTextField(
                                     value = search,
                                     onValueChange = { search = it },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().focusRequester(contentFocusRequester),
                                     singleLine = true,
                                     label = { Text(when (section) {
                                         "TV en vivo" -> "Buscar canal"

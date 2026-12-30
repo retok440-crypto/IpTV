@@ -1,4 +1,4 @@
-name: Android APK - IJK FFmpeg MP2
+name: Android APK - IJK FFmpeg MP2 (ARMv7 + ARM64)
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Checkout IpTV
         uses: actions/checkout@v4
@@ -40,12 +40,13 @@ jobs:
           git checkout 4af4d9f9712efac867eef7de28372c7676335388
           ./init-android-ffmpeg6.sh
 
-      - name: Enable MP2 decoder and build native IJK libraries (ARMv7 32-bit)
+      - name: Enable MP2 and build IJK native libraries for ARMv7 + ARM64
         env:
           JOBS: "2"
         run: |
           cd third_party/ijkplayer
           printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
+          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
           python3 - <<'PY'
           from pathlib import Path
           p = Path("android/contrib/compile-ffmpeg6.sh")
@@ -59,14 +60,17 @@ jobs:
               raise SystemExit("Expected upstream source guard was not found")
           p.write_text(s.replace(guard, ""))
           PY
-          ./android/contrib/compile-ffmpeg6.sh armv7a
-          out="android/contrib/build/ffmpeg6-armv7a/output"
-          grep -Fx '#define CONFIG_MP2_DECODER 1' "$out/include/config_components.h"
-          grep -Fx '#define CONFIG_MP2FLOAT_DECODER 1' "$out/include/config_components.h"
-          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a"
-          cp "$out/libijkffmpeg.so" "$out/libijkplayer.so" "$out/libijksdl.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/"
+          for arch in armv7a arm64; do
+            ./android/contrib/compile-ffmpeg6.sh "$arch"
+            out="android/contrib/build/ffmpeg6-$arch/output"
+            grep -Fx '#define CONFIG_MP2_DECODER 1' "$out/include/config_components.h"
+            grep -Fx '#define CONFIG_MP2FLOAT_DECODER 1' "$out/include/config_components.h"
+            if [ "$arch" = "armv7a" ]; then abi="armeabi-v7a"; else abi="arm64-v8a"; fi
+            mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+            cp "$out/libijkffmpeg.so" "$out/libijkplayer.so" "$out/libijksdl.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/"
+          done
           cd "$GITHUB_WORKSPACE"
-          sha256sum app/src/main/jniLibs/armeabi-v7a/*.so
+          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \;
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -77,9 +81,13 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug
 
+      - name: Verify APK contains both ABIs
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\.so'
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: IpTV-ijk-ffmpeg-mp2-armv7-debug-apk
+          name: IpTV-ijk-ffmpeg-mp2-universal-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

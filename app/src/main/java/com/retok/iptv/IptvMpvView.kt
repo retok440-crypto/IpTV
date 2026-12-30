@@ -1,11 +1,14 @@
 package com.retok.iptv
 
 import android.content.Context
+import android.util.Xml
 import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.MPVLib
 
 /** Native mpv surface; FFmpeg decodes audio and AudioTrack outputs PCM. */
-internal class IptvMpvView(context: Context) : BaseMPVView(context, null) {
+internal class IptvMpvView(context: Context) :
+    BaseMPVView(context, Xml.asAttributeSet(Xml.newPullParser())) {
+
     override fun initOptions() {
         MPVLib.setOptionString("vo", "gpu")
         MPVLib.setOptionString("gpu-api", "opengl")

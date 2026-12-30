@@ -115,7 +115,7 @@ private fun IpTvApp() {
     var search by remember { mutableStateOf("") }
     val refreshFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
-    val tabFocusRequesters = remember { List(3) { FocusRequester() } }
+    val tabFocusRequesters = remember { List(6) { FocusRequester() } }
     var navigationHasFocus by remember { mutableStateOf(false) }
     var focusedTabIndex by remember { mutableIntStateOf(0) }
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
@@ -126,6 +126,14 @@ private fun IpTvApp() {
     }
 
     BackHandler(enabled = selected != null) { selected = null }
+
+    val railSections = listOf("Inicio", "TV en vivo", "Películas", "Series", "Favoritos", "Ajustes")
+    val playbackCatalog = when (section) {
+        "TV en vivo" -> channels
+        "Películas" -> movies
+        "Series" -> series
+        else -> emptyList()
+    }
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -227,7 +235,12 @@ private fun IpTvApp() {
         surface = Color(0xFF121922)
     )) {
         if (selected != null) {
-            FullscreenPlayer(channel = selected!!, onBack = { selected = null })
+            FullscreenPlayer(
+                channel = selected!!,
+                channelList = playbackCatalog,
+                onChannelSelected = { selected = it },
+                onBack = { selected = null }
+            )
         } else {
             BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF090D12))) {
                 val wideLayout = maxWidth >= 600.dp
@@ -244,7 +257,7 @@ private fun IpTvApp() {
                             Key.DirectionLeft -> {
                                 if (!navigationHasFocus) {
                                     navigationHasFocus = true
-                                    focusedTabIndex = 0
+                                    focusedTabIndex = railSections.indexOf(section).coerceIn(0, 5)
                                     runCatching { tabFocusRequesters[focusedTabIndex].requestFocus() }
                                     true
                                 } else false
@@ -252,9 +265,9 @@ private fun IpTvApp() {
                             Key.DirectionUp, Key.DirectionDown -> {
                                 if (navigationHasFocus) {
                                     focusedTabIndex = if (event.key == Key.DirectionDown)
-                                        (focusedTabIndex + 1).coerceAtMost(2)
+                                        (focusedTabIndex + 1).coerceAtMost(5)
                                     else (focusedTabIndex - 1).coerceAtLeast(0)
-                                    section = listOf("TV en vivo", "Películas", "Series")[focusedTabIndex]
+                                    section = railSections[focusedTabIndex]
                                     search = ""
                                     runCatching { tabFocusRequesters[focusedTabIndex].requestFocus() }
                                     true
@@ -263,11 +276,7 @@ private fun IpTvApp() {
                             Key.DirectionRight -> {
                                 if (navigationHasFocus) {
                                     navigationHasFocus = false
-                                    if (section == "TV en vivo" || section == "Películas" || section == "Series") {
-                                        runCatching { contentFocusRequester.requestFocus() }
-                                    } else {
-                                        runCatching { refreshFocusRequester.requestFocus() }
-                                    }
+                                    runCatching { contentFocusRequester.requestFocus() }
                                     true
                                 } else false
                             }
@@ -297,11 +306,11 @@ private fun IpTvApp() {
                                 label = { Text(label) },
                                 alwaysShowLabel = false,
                                 modifier = Modifier
-                                    .then(if (index in 1..3) Modifier.focusRequester(tabFocusRequesters[index - 1]) else Modifier)
+                                    .focusRequester(tabFocusRequesters[index])
                                     .onFocusChanged { state ->
-                                        if (state.isFocused && index in 1..3) {
+                                        if (state.isFocused) {
                                             navigationHasFocus = true
-                                            focusedTabIndex = index - 1
+                                            focusedTabIndex = index
                                         }
                                     }
                             )
@@ -336,7 +345,7 @@ private fun IpTvApp() {
                                 Text("Carga una lista M3U para ver tus canales. Reproducción con FFmpeg/IJK y decodificación de vídeo por MediaCodec.", color = Color(0xFF9AA8B7))
                                 Spacer(Modifier.height(20.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    HomeTile("Canales", channels.size.toString(), Modifier.weight(1f)) { section = "TV en vivo" }
+                                    HomeTile("Canales", channels.size.toString(), Modifier.weight(1f).focusRequester(contentFocusRequester)) { section = "TV en vivo" }
                                     HomeTile("Películas", movies.size.toString(), Modifier.weight(1f)) { section = "Películas" }
                                     HomeTile("Series", series.size.toString(), Modifier.weight(1f)) { section = "Series" }
                                 }
@@ -402,7 +411,8 @@ private fun IpTvApp() {
                             }
                             "Favoritos", "Ajustes" -> EmptyPanel(
                                 if (section == "Favoritos") "Todavía no has agregado favoritos."
-                                else "Aquí se configurarán listas, reproducción y preferencias."
+                                else "Aquí se configurarán listas, reproducción y preferencias.",
+                                Modifier.focusRequester(contentFocusRequester).focusable()
                             )
                         }
                     }
@@ -432,8 +442,8 @@ private fun HomeTile(title: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun EmptyPanel(text: String) {
-    Box(Modifier.fillMaxWidth().fillMaxHeight(0.7f), contentAlignment = Alignment.Center) {
+private fun EmptyPanel(text: String, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().fillMaxHeight(0.7f), contentAlignment = Alignment.Center) {
         Text(text, color = Color(0xFF9AA8B7))
     }
 }
@@ -468,7 +478,12 @@ private fun ChannelRow(channel: Channel, focusRequester: FocusRequester? = null,
 }
 
 @Composable
-private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
+private fun FullscreenPlayer(
+    channel: Channel,
+    channelList: List<Channel>,
+    onChannelSelected: (Channel) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = context as? ComponentActivity
@@ -558,6 +573,7 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
         errorMessage = null
         prepared = false
         try {
+            runCatching { player.reset() }
             player.setDataSource(channel.url)
             player.prepareAsync()
             Log.i("IpTV-IJK", "IJK/FFmpeg abriendo canal")
@@ -586,6 +602,17 @@ private fun FullscreenPlayer(channel: Channel, onBack: () -> Unit) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         revealControls()
                         if (prepared) runCatching { if (player.isPlaying) player.pause() else player.start() }
+                        true
+                    }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        revealControls()
+                        val currentIndex = channelList.indexOfFirst { it.url == channel.url }
+                        if (currentIndex >= 0 && channelList.isNotEmpty()) {
+                            val nextIndex = if (event.key == Key.DirectionDown)
+                                (currentIndex + 1).coerceAtMost(channelList.lastIndex)
+                            else (currentIndex - 1).coerceAtLeast(0)
+                            if (nextIndex != currentIndex) onChannelSelected(channelList[nextIndex])
+                        }
                         true
                     }
                     Key.DirectionLeft -> {

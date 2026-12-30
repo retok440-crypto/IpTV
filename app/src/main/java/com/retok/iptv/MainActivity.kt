@@ -1,7 +1,5 @@
 package com.retok.iptv
 
-import android.content.Context
-import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.util.Log
@@ -42,11 +40,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.activity.ComponentActivity
 import tv.danmaku.ijk.media.player.IjkMediaPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

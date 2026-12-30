@@ -100,18 +100,10 @@ private fun IpTvApp() {
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf("Inicio") }
     val cache = remember { context.getSharedPreferences("iptv_cache", Context.MODE_PRIVATE) }
-    var channels by remember {
-        mutableStateOf(
-            cache.getString("canales", null)?.let(::parseM3u)?.map { channel ->
-                channel.copy(logo = channel.logo?.let { cachedLogoUri(context.filesDir, it) })
-            } ?: runCatching {
-                val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
-                Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
-            }.getOrDefault(emptyList())
-        )
-    }
-    var movies by remember { mutableStateOf(cache.getString("peliculas", null)?.let(::parseM3u) ?: emptyList()) }
-    var series by remember { mutableStateOf(cache.getString("series", null)?.let(::parseM3u) ?: emptyList()) }
+    // Start with empty in-memory lists; persisted M3U parsing happens off the UI thread below.
+    var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var movies by remember { mutableStateOf<List<Channel>>(emptyList()) }
+    var series by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var selected by remember { mutableStateOf<Channel?>(null) }
     var returnFocusUrl by remember { mutableStateOf<String?>(null) }
     val restoreFocusRequester = remember { FocusRequester() }
@@ -124,6 +116,27 @@ private fun IpTvApp() {
     var navigationHasFocus by remember { mutableStateOf(false) }
     var focusedTabIndex by remember { mutableIntStateOf(0) }
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
+
+    // Parse persisted playlists away from the main thread so the first frame and navigation stay responsive.
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            val rawChannels = cache.getString("canales", null) ?: runCatching {
+                val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
+                Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8)
+            }.getOrNull()
+            Triple(rawChannels, cache.getString("peliculas", null), cache.getString("series", null))
+        }
+        val parsed = withContext(Dispatchers.Default) {
+            val parsedChannels = loaded.first?.let(::parseM3u).orEmpty().map { channel ->
+                channel.copy(logo = channel.logo?.let { cachedLogoUri(context.filesDir, it) })
+            }
+            Triple(parsedChannels, loaded.second?.let(::parseM3u).orEmpty(), loaded.third?.let(::parseM3u).orEmpty())
+        }
+        channels = parsed.first
+        movies = parsed.second
+        series = parsed.third
+    }
+
     LaunchedEffect(logoCatalog) {
         if (logoCatalog.isNotEmpty()) {
             val current = channels
@@ -408,8 +421,12 @@ private fun IpTvApp() {
                                     }) }
                                 )
                                 Spacer(Modifier.height(10.dp))
-                                val visible = remember(catalog, search) {
-                                    catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                                var visible by remember { mutableStateOf(emptyList<Channel>()) }
+                                LaunchedEffect(catalog, search) {
+                                    visible = withContext(Dispatchers.Default) {
+                                        if (search.isBlank()) catalog
+                                        else catalog.filter { it.name.contains(search, true) || it.group.contains(search, true) }
+                                    }
                                 }
                                 if (visible.isEmpty()) {
                                     EmptyPanel(when (section) {

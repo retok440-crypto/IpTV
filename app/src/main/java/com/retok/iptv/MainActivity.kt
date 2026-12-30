@@ -75,6 +75,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URL
+import java.net.HttpURLConnection
+import java.io.File
+import java.security.MessageDigest
 
 private data class Channel(
     val name: String,
@@ -99,7 +102,9 @@ private fun IpTvApp() {
     val cache = remember { context.getSharedPreferences("iptv_cache", Context.MODE_PRIVATE) }
     var channels by remember {
         mutableStateOf(
-            cache.getString("canales", null)?.let(::parseM3u) ?: runCatching {
+            cache.getString("canales", null)?.let(::parseM3u)?.map { channel ->
+                channel.copy(logo = channel.logo?.let { cachedLogoUri(context.filesDir, it) })
+            } ?: runCatching {
                 val encoded = context.assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
                 Base64.decode(encoded, Base64.DEFAULT).toString(Charsets.UTF_8).let(::parseM3u)
             }.getOrDefault(emptyList())
@@ -121,7 +126,15 @@ private fun IpTvApp() {
     var logoCatalog by remember { mutableStateOf(loadLogoCatalog(cache.getString("logo_catalog", null))) }
     LaunchedEffect(logoCatalog) {
         if (logoCatalog.isNotEmpty()) {
-            channels = channels.map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) }
+            val current = channels
+            val localized = withContext(Dispatchers.IO) {
+                current.map { channel ->
+                    val remote = channel.logo?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        ?: findLogo(channel, logoCatalog)
+                    channel.copy(logo = remote?.let { cachedLogoUri(context.filesDir, it) })
+                }
+            }
+            channels = localized
         }
     }
 
@@ -174,27 +187,40 @@ private fun IpTvApp() {
                 val editor = cache.edit()
                 val playlistResult = result.first
                 val catalogResult = result.second
+                var activeCatalog = logoCatalog
                 if (catalogResult.first != null && catalogResult.second != null) {
-                    val freshCatalog = buildLogoCatalog(catalogResult.first!!, catalogResult.second!!)
+                    val freshCatalog = withContext(Dispatchers.Default) {
+                        buildLogoCatalog(catalogResult.first!!, catalogResult.second!!)
+                    }
                     if (freshCatalog.isNotEmpty()) {
+                        activeCatalog = freshCatalog
                         logoCatalog = freshCatalog
                         editor.putString("logo_catalog", JSONObject(freshCatalog).toString())
                         updated++
                     }
                 }
-                playlistResult.first?.let { raw ->
-                    val parsed = parseM3u(raw).map { it.copy(logo = it.logo ?: findLogo(it, logoCatalog)) }
-                    if (parsed.isNotEmpty()) channels = parsed
-                    editor.putString("canales", raw)
-                    updated++
+                val rawChannels = playlistResult.first
+                val parsedChannels = if (rawChannels != null) {
+                    withContext(Dispatchers.Default) { parseM3u(rawChannels) }
+                        .map { channel ->
+                            val remote = channel.logo ?: findLogo(channel, activeCatalog)
+                            channel.copy(logo = remote)
+                        }.also {
+                            if (it.isNotEmpty()) editor.putString("canales", rawChannels)
+                            updated++
+                        }
+                } else channels
+                val logoReadyChannels = withContext(Dispatchers.IO) {
+                    cacheChannelLogos(parsedChannels, activeCatalog, context.filesDir, cache)
                 }
+                channels = logoReadyChannels
                 playlistResult.second?.let { raw ->
-                    movies = parseM3u(raw)
+                    movies = withContext(Dispatchers.Default) { parseM3u(raw) }
                     editor.putString("peliculas", raw)
                     updated++
                 }
                 playlistResult.third?.let { raw ->
-                    series = parseM3u(raw)
+                    series = withContext(Dispatchers.Default) { parseM3u(raw) }
                     editor.putString("series", raw)
                     updated++
                 }
@@ -703,6 +729,82 @@ private fun FullscreenPlayer(
             }
         }
     }
+}
+
+private fun cachedLogoUri(filesDir: File, source: String): String? {
+    if (source.startsWith("file://")) {
+        val existing = runCatching { File(Uri.parse(source).path ?: "") }.getOrNull()
+        return source.takeIf { existing?.isFile == true && existing.length() > 0L }
+    }
+    if (!source.startsWith("http://") && !source.startsWith("https://")) return null
+    val directory = File(filesDir, "iptv_logos")
+    val file = File(directory, "${sha256(source)}.img")
+    return file.toURI().toString().takeIf { file.isFile && file.length() > 0L }
+}
+
+private suspend fun cacheChannelLogos(
+    channels: List<Channel>,
+    catalog: Map<String, String>,
+    filesDir: File,
+    preferences: android.content.SharedPreferences
+): List<Channel> {
+    val directory = File(filesDir, "iptv_logos")
+    if (!directory.exists()) directory.mkdirs()
+    return channels.map { channel ->
+        val source = channel.logo?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: channel.logo?.takeIf { it.startsWith("file://") }?.let { return@map channel }
+            ?: findLogo(channel, catalog)
+        if (source.isNullOrBlank()) return@map channel.copy(logo = null)
+        val file = File(directory, "${sha256(source)}.img")
+        val oldLogo = file.toURI().toString().takeIf { file.isFile && file.length() > 0L }
+        val key = sha256(source)
+        val connection = runCatching { URL(source).openConnection() as HttpURLConnection }.getOrNull()
+        if (connection != null) {
+            try {
+                connection.connectTimeout = 12000
+                connection.readTimeout = 20000
+                connection.instanceFollowRedirects = true
+                preferences.getString("logo_etag_$key", null)?.let { connection.setRequestProperty("If-None-Match", it) }
+                preferences.getString("logo_modified_$key", null)?.let { connection.setRequestProperty("If-Modified-Since", it) }
+                val status = connection.responseCode
+                if (status in 200..299) {
+                    val length = connection.contentLengthLong
+                    if (length <= 10L * 1024L * 1024L) {
+                        val temp = File(directory, "${key}.tmp")
+                        connection.inputStream.use { input ->
+                            temp.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > 10L * 1024L * 1024L) throw IllegalStateException("Logo demasiado grande")
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        if (temp.length() > 0L) {
+                            if (file.exists()) file.delete()
+                            if (!temp.renameTo(file)) temp.copyTo(file, overwrite = true).also { temp.delete() }
+                            connection.getHeaderField("ETag")?.let { preferences.edit().putString("logo_etag_$key", it).apply() }
+                            connection.getHeaderField("Last-Modified")?.let { preferences.edit().putString("logo_modified_$key", it).apply() }
+                        } else temp.delete()
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep the previously cached image if the server is unavailable.
+            } finally {
+                connection.disconnect()
+            }
+        }
+        channel.copy(logo = if (file.isFile && file.length() > 0L) file.toURI().toString() else oldLogo)
+    }
+}
+
+private fun sha256(value: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
 }
 
 private fun formatPlayerTime(milliseconds: Long): String {

@@ -43,7 +43,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.8.9")
-    implementation("org.videolan.android:libvlc-all:3.7.8")
+    // IJK Java API; native FFmpeg/IJK libraries are built in CI with MP2 enabled.
+    implementation("io.github.carguo:gsyijkjava:1.0.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -32,9 +32,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm yasm
           sdkmanager "ndk;28.2.13676358"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Fetch pinned IJK and FFmpeg sources
         run: |
+          mkdir -p third_party
           git clone https://github.com/CarGuo/ijkplayer.git third_party/ijkplayer
           cd third_party/ijkplayer
           git checkout 4af4d9f9712efac867eef7de28372c7676335388
@@ -42,7 +44,6 @@ jobs:
 
       - name: Enable MP2 decoder and build native IJK libraries
         env:
-          ANDROID_NDK: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
           JOBS: "2"
         run: |
           cd third_party/ijkplayer

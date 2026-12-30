@@ -24,13 +24,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install native build tools
+      - name: Install native build tools and pinned NDKs
         run: |
           sudo apt-get update
           sudo apt-get install -y nasm yasm
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
-          "$SDKMANAGER" --install "ndk;28.2.13676358"
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          "$SDKMANAGER" --install "ndk;22.1.7171670" "ndk;28.2.13676358"
 
       - name: Fetch pinned IJK and FFmpeg sources
         run: |
@@ -45,32 +44,36 @@ jobs:
           JOBS: "2"
         run: |
           cd third_party/ijkplayer
-          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
-          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
+          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
+          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
           python3 - <<'PY'
           from pathlib import Path
+          import re
           p = Path("android/contrib/compile-ffmpeg6.sh")
           s = p.read_text()
-          guard = '''if ! git -C "$root" diff --quiet HEAD --; then
-            echo "Commit tracked IJK changes before building: the manifest pins the source commit" >&2
-            exit 1
-          fi
-          '''
-          if guard not in s:
-              raise SystemExit("Expected upstream source guard was not found")
-          p.write_text(s.replace(guard, ""))
+          pattern = r'(?ms)^if ! git -C "\\$root" diff --quiet HEAD --; then\\n.*?^fi\\n'
+          s, count = re.subn(pattern, "", s, count=1)
+          if count != 1:
+              raise SystemExit("Could not safely remove the upstream tracked-source guard")
+          p.write_text(s)
           PY
           for arch in armv7a arm64; do
+            if [ "$arch" = "armv7a" ]; then
+              export ANDROID_NDK="$ANDROID_HOME/ndk/22.1.7171670"
+              abi="armeabi-v7a"
+            else
+              export ANDROID_NDK="$ANDROID_HOME/ndk/28.2.13676358"
+              abi="arm64-v8a"
+            fi
             ./android/contrib/compile-ffmpeg6.sh "$arch"
             out="android/contrib/build/ffmpeg6-$arch/output"
             grep -Fx '#define CONFIG_MP2_DECODER 1' "$out/include/config_components.h"
             grep -Fx '#define CONFIG_MP2FLOAT_DECODER 1' "$out/include/config_components.h"
-            if [ "$arch" = "armv7a" ]; then abi="armeabi-v7a"; else abi="arm64-v8a"; fi
             mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
             cp "$out/libijkffmpeg.so" "$out/libijkplayer.so" "$out/libijksdl.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/"
           done
           cd "$GITHUB_WORKSPACE"
-          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \;
+          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \\;
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -83,7 +86,7 @@ jobs:
 
       - name: Verify APK contains both ABIs
         run: |
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\.so'
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\\.so'
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

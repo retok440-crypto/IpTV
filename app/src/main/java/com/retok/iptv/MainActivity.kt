@@ -3,9 +3,8 @@ package com.retok.iptv
 import android.os.Bundle
 import android.util.Base64
 import android.util.Log
-import android.graphics.SurfaceTexture
-import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -216,7 +215,6 @@ private fun FullscreenPlayer(
     val player = remember {
         IjkMediaPlayer().apply {
             setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
-            setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 1L)
             setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
             setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 1L)
             setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
@@ -359,31 +357,20 @@ private fun FullscreenPlayer(
         AndroidView(
             modifier = Modifier.fillMaxSize().clickable { revealControls() },
             factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = true
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        private var outputSurface: Surface? = null
-
-                        override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-                            outputSurface?.release()
-                            outputSurface = Surface(surfaceTexture)
-                            runCatching { player.setSurface(outputSurface) }
-                                .onFailure { Log.e("IpTV-IJK", "No se pudo asociar la superficie de vídeo", it) }
+                SurfaceView(ctx).apply {
+                    keepScreenOn = true
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            runCatching { player.setDisplay(holder) }
+                                .onFailure { Log.e("IpTV-IJK", "No se pudo asociar Surface", it) }
                         }
-
-                        override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-                            runCatching { outputSurface?.let { player.setSurface(it) } }
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            runCatching { player.setDisplay(holder) }
                         }
-
-                        override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-                            runCatching { player.setSurface(null as Surface?) }
-                            outputSurface?.release()
-                            outputSurface = null
-                            return true
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            runCatching { player.setDisplay(null as SurfaceHolder?) }
                         }
-
-                        override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
-                    }
+                    })
                 }
             }
         )

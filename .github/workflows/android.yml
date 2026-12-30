@@ -44,14 +44,14 @@ jobs:
           JOBS: "2"
         run: |
           cd third_party/ijkplayer
-          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
-          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
+          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
+          printf '%s\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
           python3 - <<'PY'
           from pathlib import Path
           import re
           p = Path("android/contrib/compile-ffmpeg6.sh")
           s = p.read_text()
-          pattern = r'(?ms)^if ! git -C "\\$root" diff --quiet HEAD --; then\\n.*?^fi\\n'
+          pattern = r'(?ms)^if ! git -C "\$root" diff --quiet HEAD --; then\n.*?^fi\n'
           s, count = re.subn(pattern, "", s, count=1)
           if count != 1:
               raise SystemExit("Could not safely remove the upstream tracked-source guard")
@@ -73,7 +73,7 @@ jobs:
             cp "$out/libijkffmpeg.so" "$out/libijkplayer.so" "$out/libijksdl.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/"
           done
           cd "$GITHUB_WORKSPACE"
-          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \\;
+          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \;
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -86,7 +86,7 @@ jobs:
 
       - name: Verify APK contains both ABIs
         run: |
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\\.so'
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\.so'
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -198,6 +199,7 @@ private fun MenuCard(
                 color = if (focused) Accent else Color(0xFF293746),
                 shape = shape
             )
+            .clickable { onFocused() }
             .padding(24.dp)
             .focusable(),
         verticalArrangement = Arrangement.SpaceBetween

@@ -1,14 +1,24 @@
 package com.retok.iptv
 
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,11 +27,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -46,26 +63,64 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.yield
 
-private val Background = Color(0xFF080D14)
+private val Background = Color(0xFF050914)
 private val Accent = Color(0xFF39D98A)
+
+private data class Channel(val name: String, val url: String)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { TvOnlineMenu() }
+        val channels = loadChannels()
+        setContent { TvOnlineApp(channels) }
+    }
+
+    private fun loadChannels(): List<Channel> {
+        return try {
+            val encoded = assets.open("ListaCanales.m3u.b64").bufferedReader().use { it.readText() }
+            val playlist = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+            val result = mutableListOf<Channel>()
+            var pendingName: String? = null
+            playlist.lineSequence().forEach { raw ->
+                val line = raw.trim()
+                when {
+                    line.startsWith("#EXTINF", ignoreCase = true) -> {
+                        pendingName = line.substringAfterLast(',').trim().ifBlank { "Canal" }
+                    }
+                    line.isNotBlank() && !line.startsWith("#") -> {
+                        result += Channel(pendingName ?: "Canal ${result.size + 1}", line)
+                        pendingName = null
+                    }
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }
 
 @Composable
-private fun TvOnlineMenu() {
-    val focusers = remember { List(3) { FocusRequester() } }
-    var selectedIndex by remember { mutableIntStateOf(0) }
+private fun TvOnlineApp(channels: List<Channel>) {
+    var screen by remember { mutableStateOf("home") }
+    var selectedMenu by remember { mutableIntStateOf(0) }
+    var selectedChannel by remember { mutableIntStateOf(0) }
+    val menuFocusers = remember { List(3) { FocusRequester() } }
 
-    LaunchedEffect(Unit) {
-        focusers.first().requestFocus()
+    BackHandler(enabled = screen != "home") { screen = "home" }
+
+    LaunchedEffect(screen) {
+        if (screen == "home") {
+            yield()
+            menuFocusers[0].requestFocus()
+        } else {
+            selectedChannel = 0
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -73,98 +128,114 @@ private fun TvOnlineMenu() {
         background = Background,
         surface = Color(0xFF141D28)
     )) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF101B27), Background, Color(0xFF070A10))
-                    )
+        Box(Modifier.fillMaxSize()) {
+            CosmicBackground()
+            if (screen == "home") {
+                HomeScreen(
+                    selectedIndex = selectedMenu,
+                    focusers = menuFocusers,
+                    onSelected = { selectedMenu = it },
+                    onOpen = { index -> if (index == 0) screen = "channels" }
                 )
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.DirectionLeft -> {
-                            val next = (selectedIndex - 1).coerceAtLeast(0)
-                            if (next != selectedIndex) {
-                                selectedIndex = next
-                                focusers[next].requestFocus()
-                            }
-                            true
-                        }
-                        Key.DirectionRight -> {
-                            val next = (selectedIndex + 1).coerceAtMost(2)
-                            if (next != selectedIndex) {
-                                selectedIndex = next
-                                focusers[next].requestFocus()
-                            }
-                            true
-                        }
-                        Key.DirectionUp, Key.DirectionDown,
-                        Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> true
-                        else -> false
-                    }
-                }
-                .padding(horizontal = 56.dp, vertical = 38.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "IPTV",
-                    color = Accent,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 5.sp
+            } else {
+                ChannelScreen(
+                    channels = channels,
+                    selectedIndex = selectedChannel,
+                    onSelected = { selectedChannel = it },
+                    onBack = { screen = "home" }
                 )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "TV en Línea",
-                    color = Color.White,
-                    fontSize = 38.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Tu entretenimiento, en un solo lugar.",
-                    color = Color(0xFF9AA8B7),
-                    fontSize = 16.sp
-                )
-                Spacer(Modifier.height(38.dp))
+            }
+        }
+    }
+}
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    MenuCard(
-                        title = "TV en vivo",
-                        subtitle = "Canales en directo",
-                        icon = { Icon(Icons.Filled.LiveTv, contentDescription = null) },
-                        focused = selectedIndex == 0,
-                        focusRequester = focusers[0],
-                        onFocused = { selectedIndex = 0 },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MenuCard(
-                        title = "Películas",
-                        subtitle = "Cine a tu manera",
-                        icon = { Icon(Icons.Filled.Movie, contentDescription = null) },
-                        focused = selectedIndex == 1,
-                        focusRequester = focusers[1],
-                        onFocused = { selectedIndex = 1 },
-                        modifier = Modifier.weight(1f)
-                    )
-                    MenuCard(
-                        title = "Series",
-                        subtitle = "Tus series favoritas",
-                        icon = { Icon(Icons.Filled.Tv, contentDescription = null) },
-                        focused = selectedIndex == 2,
-                        focusRequester = focusers[2],
-                        onFocused = { selectedIndex = 2 },
-                        modifier = Modifier.weight(1f)
-                    )
+@Composable
+private fun CosmicBackground() {
+    val transition = rememberInfiniteTransition(label = "cosmic")
+    val drift by transition.animateFloat(
+        initialValue = -0.08f,
+        targetValue = 0.12f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "nebulaDrift"
+    )
+    val twinkle by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "starTwinkle"
+    )
+    Box(Modifier.fillMaxSize().background(
+        Brush.linearGradient(
+            listOf(Color(0xFF050713), Color(0xFF10123A), Color(0xFF07182A), Color(0xFF030711))
+        )
+    )) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF5736A5).copy(alpha = 0.27f), Color.Transparent),
+                    center = Offset(size.width * (0.28f + drift), size.height * 0.34f),
+                    radius = size.maxDimension * 0.62f
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF087E91).copy(alpha = 0.20f), Color.Transparent),
+                    center = Offset(size.width * (0.82f - drift), size.height * 0.78f),
+                    radius = size.maxDimension * 0.58f
+                )
+            )
+            for (i in 0 until 105) {
+                val x = ((i * 73L % 997L).toFloat() / 997f) * size.width
+                val y = ((i * 137L % 991L).toFloat() / 991f) * size.height
+                val radius = if (i % 9 == 0) 2.0f else 0.8f
+                val alpha = if (i % 4 == 0) twinkle else 0.45f
+                drawCircle(Color(0xFFDCEBFF).copy(alpha = alpha), radius, Offset(x, y))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    selectedIndex: Int,
+    focusers: List<FocusRequester>,
+    onSelected: (Int) -> Unit,
+    onOpen: (Int) -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionLeft -> {
+                    val next = (selectedIndex - 1).coerceAtLeast(0)
+                    onSelected(next); focusers[next].requestFocus(); true
                 }
+                Key.DirectionRight -> {
+                    val next = (selectedIndex + 1).coerceAtMost(2)
+                    onSelected(next); focusers[next].requestFocus(); true
+                }
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
+                    onOpen(selectedIndex); true
+                }
+                Key.DirectionUp, Key.DirectionDown -> true
+                else -> false
+            }
+        }.padding(horizontal = 56.dp, vertical = 38.dp)
+    ) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Text("IPTV", color = Accent, fontSize = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 5.sp)
+            Spacer(Modifier.height(12.dp))
+            Text("TV en Línea", color = Color.White, fontSize = 38.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("Tu entretenimiento, en un solo lugar.", color = Color(0xFFB4BED0), fontSize = 16.sp)
+            Spacer(Modifier.height(38.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                MenuCard("TV en vivo", "Canales en directo", { Icon(Icons.Filled.LiveTv, null) },
+                    selectedIndex == 0, focusers[0], { onSelected(0) }, { onOpen(0) }, Modifier.weight(1f))
+                MenuCard("Películas", "Cine a tu manera", { Icon(Icons.Filled.Movie, null) },
+                    selectedIndex == 1, focusers[1], { onSelected(1) }, { onOpen(1) }, Modifier.weight(1f))
+                MenuCard("Series", "Tus series favoritas", { Icon(Icons.Filled.Tv, null) },
+                    selectedIndex == 2, focusers[2], { onSelected(2) }, { onOpen(2) }, Modifier.weight(1f))
             }
         }
     }
@@ -178,58 +249,109 @@ private fun MenuCard(
     focused: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(22.dp)
     Column(
-        modifier = modifier
-            .height(210.dp)
-            .focusRequester(focusRequester)
+        modifier = modifier.height(210.dp).focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onFocused() }
             .clip(shape)
-            .background(
-                if (focused) Brush.linearGradient(
-                    listOf(Color(0xFF1D3B36), Color(0xFF142A2B), Color(0xFF172331))
-                ) else Brush.linearGradient(
-                    listOf(Color(0xFF172331), Color(0xFF111A25))
-                )
-            )
-            .border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) Accent else Color(0xFF293746),
-                shape = shape
-            )
-            .clickable { onFocused() }
-            .padding(24.dp)
-            .focusable(),
+            .background(if (focused) Brush.linearGradient(listOf(Color(0xFF203D48), Color(0xFF28234B)))
+                else Brush.linearGradient(listOf(Color(0xCC172331), Color(0xCC111A25))))
+            .border(if (focused) 3.dp else 1.dp, if (focused) Accent else Color(0xFF46506B), shape)
+            .clickable { onFocused(); onOpen() }
+            .padding(24.dp).focusable(),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .clip(RoundedCornerShape(17.dp))
-                .background(if (focused) Accent.copy(alpha = 0.16f) else Color(0xFF253443)),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(Modifier.size(58.dp).clip(RoundedCornerShape(17.dp))
+            .background(if (focused) Accent.copy(alpha = 0.16f) else Color(0xFF253443)),
+            contentAlignment = Alignment.Center) {
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.material3.LocalContentColor provides if (focused) Accent else Color(0xFFB8C5D2)
-            ) {
-                icon()
-            }
+            ) { icon() }
         }
         Column {
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text(title, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(5.dp))
-            Text(
-                text = subtitle,
-                color = Color(0xFF9AA8B7),
-                fontSize = 13.sp
-            )
+            Text(subtitle, color = Color(0xFFB4BED0), fontSize = 13.sp)
         }
+    }
+}
+
+@Composable
+private fun ChannelScreen(
+    channels: List<Channel>,
+    selectedIndex: Int,
+    onSelected: (Int) -> Unit,
+    onBack: () -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val columns = if (maxWidth < 600.dp) 2 else 4
+        val gridState = rememberLazyGridState()
+        LaunchedEffect(selectedIndex) {
+            if (channels.isNotEmpty()) gridState.animateScrollToItem(selectedIndex.coerceIn(0, channels.lastIndex))
+        }
+        Box(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.Back, Key.Escape -> { onBack(); true }
+                Key.DirectionLeft -> { onSelected((selectedIndex - 1).coerceAtLeast(0)); true }
+                Key.DirectionRight -> { onSelected((selectedIndex + 1).coerceAtMost((channels.size - 1).coerceAtLeast(0))); true }
+                Key.DirectionUp -> { onSelected((selectedIndex - columns).coerceAtLeast(0)); true }
+                Key.DirectionDown -> { onSelected((selectedIndex + columns).coerceAtMost((channels.size - 1).coerceAtLeast(0))); true }
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> true
+                else -> false
+            }
+        }.padding(horizontal = 34.dp, vertical = 24.dp)) {
+            Column(Modifier.fillMaxSize()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("TV EN VIVO", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                        Text("Canales", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                        Text("${channels.size} canales disponibles", color = Color(0xFFB4BED0), fontSize = 14.sp)
+                    }
+                    Text("VOLVER  ‹", color = Color.White, fontSize = 14.sp, modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0x55212C48))
+                        .clickable { onBack() }.padding(horizontal = 16.dp, vertical = 10.dp))
+                }
+                Spacer(Modifier.height(20.dp))
+                if (channels.isEmpty()) {
+                    Text("No se pudo cargar la lista de canales.", color = Color.White)
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        itemsIndexed(channels) { index, channel ->
+                            ChannelCard(channel.name, index == selectedIndex) { onSelected(index) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelCard(name: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().height(82.dp).clip(shape)
+            .background(if (selected) Color(0xFF193B3C) else Color(0xCC151E30))
+            .border(if (selected) 2.dp else 1.dp, if (selected) Accent else Color(0xFF39445C), shape)
+            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
+            .background(Color(0xFF263B55)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Wifi, contentDescription = null, tint = if (selected) Accent else Color(0xFF9EACC5))
+        }
+        Spacer(Modifier.size(12.dp))
+        Text(name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     line.startsWith("#EXTINF", ignoreCase = true) -> {
                         pendingName = line.substringAfterLast(',').trim().ifBlank { "Canal" }
-                        pendingLogo = line.substringAfter("tvg-logo=\\\"", "").substringBefore("\\\"").takeIf { it.startsWith("http", true) }
+                        pendingLogo = line.substringAfter("tvg-logo=", "").trim().trim('"').substringBefore('"').takeIf { it.startsWith("http", true) }
                     }
                     line.isNotBlank() && !line.startsWith("#") -> {
                         result += Channel(pendingName ?: "Canal ${result.size + 1}", line, pendingLogo)

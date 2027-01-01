@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.content.Context
 import android.util.Base64
 import coil.ImageLoader
+import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val channels = loadChannels()
-        val logoLoader = ImageLoader.Builder(this).diskCache { DiskCache.Builder().directory(cacheDir.resolve("channel_logos")).maxSizeBytes(48L * 1024L * 1024L).build() }.build()
+        val logoLoader = ImageLoader.Builder(this).components { add(SvgDecoder.Factory()) }.diskCache { DiskCache.Builder().directory(cacheDir.resolve("channel_logos")).maxSizeBytes(48L * 1024L * 1024L).build() }.build()
         setContent { TvOnlineApp(channels, logoLoader, applicationContext) }
     }
 

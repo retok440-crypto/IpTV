@@ -2,6 +2,16 @@ package com.retok.iptv
 
 import android.os.Bundle
 import android.util.Base64
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -71,13 +81,14 @@ import kotlinx.coroutines.yield
 private val Background = Color(0xFF050914)
 private val Accent = Color(0xFF39D98A)
 
-private data class Channel(val name: String, val url: String)
+private data class Channel(val name: String, val url: String, val logoUrl: String?)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val channels = loadChannels()
-        setContent { TvOnlineApp(channels) }
+        val logoLoader = ImageLoader.Builder(this).diskCache { DiskCache.Builder().directory(cacheDir.resolve("channel_logos")).maxSizeBytes(48L * 1024L * 1024L).build() }.build()
+        setContent { TvOnlineApp(channels, logoLoader) }
     }
 
     private fun loadChannels(): List<Channel> {
@@ -86,15 +97,18 @@ class MainActivity : ComponentActivity() {
             val playlist = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
             val result = mutableListOf<Channel>()
             var pendingName: String? = null
+            var pendingLogo: String? = null
             playlist.lineSequence().forEach { raw ->
                 val line = raw.trim()
                 when {
                     line.startsWith("#EXTINF", ignoreCase = true) -> {
                         pendingName = line.substringAfterLast(',').trim().ifBlank { "Canal" }
+                        pendingLogo = line.substringAfter("tvg-logo=", "").let { value -> if (value.isEmpty()) null else value.trimStart('"', '\'').substringBefore(value.trimStart('"', '\'')[0].toString()).takeIf { it.startsWith("http", true) } }
                     }
                     line.isNotBlank() && !line.startsWith("#") -> {
-                        result += Channel(pendingName ?: "Canal ${result.size + 1}", line)
+                        result += Channel(pendingName ?: "Canal ${result.size + 1}", line, pendingLogo)
                         pendingName = null
+                        pendingLogo = null
                     }
                 }
             }
@@ -106,13 +120,17 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TvOnlineApp(channels: List<Channel>) {
+private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader) {
     var screen by remember { mutableStateOf("home") }
     var selectedMenu by remember { mutableIntStateOf(0) }
     var selectedChannel by remember { mutableIntStateOf(0) }
     val menuFocusers = remember { List(3) { FocusRequester() } }
 
     BackHandler(enabled = screen != "home") { screen = "home" }
+    LaunchedEffect(channels) {
+        val logos = channels.mapNotNull { it.logoUrl }.distinct()
+        withContext(Dispatchers.IO) { coroutineScope { logos.map { url -> async { val request = ImageRequest.Builder(logoLoader.context).data(url).size(128).memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.ENABLED).build(); runCatching { logoLoader.execute(request) } } }.awaitAll() } }
+    }
 
     LaunchedEffect(screen) {
         if (screen == "home") {
@@ -140,6 +158,7 @@ private fun TvOnlineApp(channels: List<Channel>) {
             } else {
                 ChannelScreen(
                     channels = channels,
+                    logoLoader = logoLoader,
                     selectedIndex = selectedChannel,
                     onSelected = { selectedChannel = it },
                     onBack = { screen = "home" }
@@ -282,6 +301,7 @@ private fun MenuCard(
 @Composable
 private fun ChannelScreen(
     channels: List<Channel>,
+    logoLoader: ImageLoader,
     selectedIndex: Int,
     onSelected: (Int) -> Unit,
     onBack: () -> Unit
@@ -327,7 +347,7 @@ private fun ChannelScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         itemsIndexed(channels) { index, channel ->
-                            ChannelCard(channel.name, index == selectedIndex) { onSelected(index) }
+                            ChannelCard(channel, logoLoader, index == selectedIndex) { onSelected(index) }
                         }
                     }
                 }
@@ -337,7 +357,7 @@ private fun ChannelScreen(
 }
 
 @Composable
-private fun ChannelCard(name: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier.fillMaxWidth().height(82.dp).clip(shape)
@@ -348,10 +368,11 @@ private fun ChannelCard(name: String, selected: Boolean, onClick: () -> Unit) {
     ) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
             .background(Color(0xFF263B55)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Wifi, contentDescription = null, tint = if (selected) Accent else Color(0xFF9EACC5))
+            if (channel.logoUrl != null) AsyncImage(model = ImageRequest.Builder(logoLoader.context).data(channel.logoUrl).size(128).crossfade(false).diskCachePolicy(CachePolicy.ENABLED).build(), imageLoader = logoLoader, contentDescription = channel.name, modifier = Modifier.fillMaxSize())
+            else Icon(Icons.Filled.Wifi, contentDescription = null, tint = if (selected) Accent else Color(0xFF9EACC5))
         }
         Spacer(Modifier.size(12.dp))
-        Text(name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        Text(channel.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

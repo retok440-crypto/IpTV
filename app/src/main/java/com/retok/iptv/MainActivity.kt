@@ -1,6 +1,7 @@
 package com.retok.iptv
 
 import android.os.Bundle
+import android.content.Context
 import android.util.Base64
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -88,7 +89,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val channels = loadChannels()
         val logoLoader = ImageLoader.Builder(this).diskCache { DiskCache.Builder().directory(cacheDir.resolve("channel_logos")).maxSizeBytes(48L * 1024L * 1024L).build() }.build()
-        setContent { TvOnlineApp(channels, logoLoader) }
+        setContent { TvOnlineApp(channels, logoLoader, applicationContext) }
     }
 
     private fun loadChannels(): List<Channel> {
@@ -120,7 +121,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader) {
+private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader, appContext: Context) {
     var screen by remember { mutableStateOf("home") }
     var selectedMenu by remember { mutableIntStateOf(0) }
     var selectedChannel by remember { mutableIntStateOf(0) }
@@ -129,7 +130,7 @@ private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader) {
     BackHandler(enabled = screen != "home") { screen = "home" }
     LaunchedEffect(channels) {
         val logos = channels.mapNotNull { it.logoUrl }.distinct()
-        withContext(Dispatchers.IO) { coroutineScope { logos.map { url -> async { val request = ImageRequest.Builder(logoLoader.context).data(url).size(128).memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.ENABLED).build(); runCatching { logoLoader.execute(request) } } }.awaitAll() } }
+        withContext(Dispatchers.IO) { coroutineScope { logos.chunked(4).forEach { batch -> coroutineScope { batch.map { url -> async { val request = ImageRequest.Builder(appContext).data(url).size(128).memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.ENABLED).build(); runCatching { logoLoader.execute(request) } } }.awaitAll() } } } }
     }
 
     LaunchedEffect(screen) {
@@ -159,6 +160,7 @@ private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader) {
                 ChannelScreen(
                     channels = channels,
                     logoLoader = logoLoader,
+                    appContext = appContext,
                     selectedIndex = selectedChannel,
                     onSelected = { selectedChannel = it },
                     onBack = { screen = "home" }
@@ -302,6 +304,7 @@ private fun MenuCard(
 private fun ChannelScreen(
     channels: List<Channel>,
     logoLoader: ImageLoader,
+    appContext: Context,
     selectedIndex: Int,
     onSelected: (Int) -> Unit,
     onBack: () -> Unit
@@ -347,7 +350,7 @@ private fun ChannelScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         itemsIndexed(channels) { index, channel ->
-                            ChannelCard(channel, logoLoader, index == selectedIndex) { onSelected(index) }
+                            ChannelCard(channel, logoLoader, appContext, index == selectedIndex) { onSelected(index) }
                         }
                     }
                 }
@@ -357,7 +360,7 @@ private fun ChannelScreen(
 }
 
 @Composable
-private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, selected: Boolean, onClick: () -> Unit) {
+private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, appContext: Context, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier.fillMaxWidth().height(82.dp).clip(shape)
@@ -368,7 +371,7 @@ private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, selected: Boo
     ) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))
             .background(Color(0xFF263B55)), contentAlignment = Alignment.Center) {
-            if (channel.logoUrl != null) AsyncImage(model = ImageRequest.Builder(logoLoader.context).data(channel.logoUrl).size(128).crossfade(false).diskCachePolicy(CachePolicy.ENABLED).build(), imageLoader = logoLoader, contentDescription = channel.name, modifier = Modifier.fillMaxSize())
+            if (channel.logoUrl != null) AsyncImage(model = ImageRequest.Builder(appContext).data(channel.logoUrl).size(128).crossfade(false).diskCachePolicy(CachePolicy.ENABLED).build(), imageLoader = logoLoader, contentDescription = channel.name, modifier = Modifier.fillMaxSize())
             else Icon(Icons.Filled.Wifi, contentDescription = null, tint = if (selected) Accent else Color(0xFF9EACC5))
         }
         Spacer(Modifier.size(12.dp))

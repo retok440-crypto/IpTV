@@ -1,5 +1,9 @@
 package com.retok.iptv
 
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -72,6 +76,11 @@ private fun keyPlayerView(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
+                    val audioManager = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+                    val focusListener = AudioManager.OnAudioFocusChangeListener { /* La reproducción continúa; IJK gestiona el stream. */ }
+                    var focusRequest: AudioFocusRequest? = null
+                    var legacyFocusHeld = false
+
                     val holderCallback = object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             val player = IjkMediaPlayer()
@@ -82,6 +91,29 @@ private fun keyPlayerView(
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                                 player.setDisplay(holder)
                                 player.setOnPreparedListener {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                                            .setAudioAttributes(
+                                                AudioAttributes.Builder()
+                                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                                    .build()
+                                            )
+                                            .setOnAudioFocusChangeListener(focusListener)
+                                            .setAcceptsDelayedFocusGain(false)
+                                            .setWillPauseWhenDucked(false)
+                                            .build()
+                                        focusRequest = request
+                                        audioManager.requestAudioFocus(request)
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        val result = audioManager.requestAudioFocus(
+                                            focusListener,
+                                            AudioManager.STREAM_MUSIC,
+                                            AudioManager.AUDIOFOCUS_GAIN
+                                        )
+                                        legacyFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                                    }
                                     status.value = "Reproduciendo"
                                     it.start()
                                 }
@@ -104,6 +136,14 @@ private fun keyPlayerView(
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             (tag as? IjkMediaPlayer)?.let { runCatching { it.setDisplay(null); it.stop(); it.release() } }
                             tag = null
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+                                focusRequest = null
+                            } else if (legacyFocusHeld) {
+                                @Suppress("DEPRECATION")
+                                audioManager.abandonAudioFocus(focusListener)
+                                legacyFocusHeld = false
+                            }
                         }
                     }
                     holder.addCallback(holderCallback)

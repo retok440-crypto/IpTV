@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,6 +67,7 @@ private fun keyPlayerView(
     retry: Int,
     status: androidx.compose.runtime.MutableState<String>
 ) {
+    key(retry) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
@@ -83,11 +85,6 @@ private fun keyPlayerView(
                             player.setOnPreparedListener {
                                 status.value = "Reproduciendo"
                                 it.start()
-                            }
-                            player.setOnInfoListener { _, what, _ ->
-                                if (what == IjkMediaPlayer.MEDIA_INFO_BUFFERING_START) status.value = "Cargando…"
-                                if (what == IjkMediaPlayer.MEDIA_INFO_BUFFERING_END) status.value = "Reproduciendo"
-                                true
                             }
                             player.setOnErrorListener { _, what, extra ->
                                 status.value = "Error de reproducción ($what/$extra)"
@@ -117,7 +114,5 @@ private fun keyPlayerView(
             view.keepScreenOn = true
         }
     )
-    DisposableEffect(retry, channel.url) {
-        onDispose { /* SurfaceHolder releases the native decoder when the view is detached. */ }
     }
 }

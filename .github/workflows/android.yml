@@ -30,11 +30,12 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
-      - name: Install NDK r14b (legacy IJKPlayer toolchain)
+      - name: Install archived NDK r14b for legacy IJKPlayer
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "ndk;14.1.3816874"
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/14.1.3816874" >> "$GITHUB_ENV"
+          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r14b-linux-x86_64.zip -o "$RUNNER_TEMP/android-ndk-r14b.zip"
+          unzip -q "$RUNNER_TEMP/android-ndk-r14b.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK=$RUNNER_TEMP/android-ndk-r14b" >> "$GITHUB_ENV"
+          test -x "$RUNNER_TEMP/android-ndk-r14b/build/tools/make_standalone_toolchain.py"
       - name: Install native build tools
         run: |
           sudo apt-get update

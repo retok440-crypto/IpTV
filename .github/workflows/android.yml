@@ -1,9 +1,8 @@
-name: Android APK
-# Build custom IJKPlayer FFmpeg with MP2 support before packaging the APK
+name: Android APK - IJK FFmpeg MP2 (ARMv7 + ARM64)
 
 on:
   push:
-    branches: [ "main", "ijk-ffmpeg-player" ]
+    branches: [ "ijk-ffmpeg-player" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -14,39 +13,91 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
-      - name: Checkout
+      - name: Checkout IpTV
         uses: actions/checkout@v4
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Install native build tools and pinned NDKs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm yasm
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          "$SDKMANAGER" --install "ndk;22.1.7171670" "ndk;28.2.13676358"
+
+      - name: Fetch pinned IJK and FFmpeg sources
+        run: |
+          mkdir -p third_party
+          git clone https://github.com/CarGuo/ijkplayer.git third_party/ijkplayer
+          cd third_party/ijkplayer
+          git checkout 4af4d9f9712efac867eef7de28372c7676335388
+          ./init-android-ffmpeg6.sh
+
+      - name: Enable MP2 and build IJK native libraries for ARMv7 + ARM64
+        env:
+          JOBS: "2"
+        run: |
+          cd third_party/ijkplayer
+          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/armv7a.flags
+          printf '%s\\n' '--enable-decoder=mp2' '--enable-decoder=mp2float' >> android/contrib/ffmpeg6/arm64.flags
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("android/contrib/compile-ffmpeg6.sh")
+          s = p.read_text()
+          pattern = r'(?ms)^if ! git -C "\\$root" diff --quiet HEAD --; then\\n.*?^fi\\n'
+          s, count = re.subn(pattern, "", s, count=1)
+          if count != 1:
+              raise SystemExit("Could not safely remove the upstream tracked-source guard")
+          p.write_text(s)
+          PY
+          for arch in armv7a arm64; do
+            if [ "$arch" = "armv7a" ]; then
+              export ANDROID_NDK="$ANDROID_HOME/ndk/22.1.7171670"
+              abi="armeabi-v7a"
+            else
+              export ANDROID_NDK="$ANDROID_HOME/ndk/28.2.13676358"
+              abi="arm64-v8a"
+            fi
+            ./android/contrib/compile-ffmpeg6.sh "$arch"
+            out="android/contrib/build/ffmpeg6-$arch/output"
+            grep -Fx '#define CONFIG_MP2_DECODER 1' "$out/include/config_components.h"
+            grep -Fx '#define CONFIG_MP2FLOAT_DECODER 1' "$out/include/config_components.h"
+            mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+            cp "$out/libijkffmpeg.so" "$out/libijkplayer.so" "$out/libijksdl.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/"
+          done
+          cd "$GITHUB_WORKSPACE"
+          find app/src/main/jniLibs -type f -name '*.so' -print -exec sha256sum {} \\;
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - name: Install archived NDK r14b for legacy IJKPlayer
-        run: |
-          curl -fL --retry 3 https://dl.google.com/android/repository/android-ndk-r14b-linux-x86_64.zip -o "$RUNNER_TEMP/android-ndk-r14b.zip"
-          unzip -q "$RUNNER_TEMP/android-ndk-r14b.zip" -d "$RUNNER_TEMP"
-          echo "ANDROID_NDK=$RUNNER_TEMP/android-ndk-r14b" >> "$GITHUB_ENV"
-          test -x "$RUNNER_TEMP/android-ndk-r14b/build/tools/make_standalone_toolchain.py"
-      - name: Install native build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y yasm
-      - name: Build IJKPlayer with MP2 decoders
-        run: bash scripts/build-ijk-mp2.sh
+          validate-wrappers: false
+
       - name: Build debug APK
         run: gradle assembleDebug
+
+      - name: Verify APK contains both ABIs and MP2
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "$APK" | grep -E 'lib/(armeabi-v7a|arm64-v8a)/lib(ijkffmpeg|ijkplayer|ijksdl)\\.so'
+          mkdir -p "$RUNNER_TEMP/apkcheck"
+          unzip -q "$APK" 'lib/*/libijkffmpeg.so' -d "$RUNNER_TEMP/apkcheck"
+          for lib in "$RUNNER_TEMP"/apkcheck/lib/*/libijkffmpeg.so; do
+            strings "$lib" | grep -F 'MP2 (MPEG audio layer 2)'
+            strings "$lib" | grep -F -- '--enable-decoder=mp2'
+          done
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: IpTV-debug-apk
+          name: IpTV-ijk-ffmpeg-mp2-current-branch
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

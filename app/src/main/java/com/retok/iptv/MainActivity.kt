@@ -128,7 +128,7 @@ private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader, appCon
     var selectedChannel by remember { mutableIntStateOf(0) }
     val menuFocusers = remember { List(3) { FocusRequester() } }
 
-    BackHandler(enabled = screen != "home") { screen = "home" }
+    BackHandler(enabled = screen != "home") { screen = if (screen == "player") "channels" else "home" }
     LaunchedEffect(channels) {
         val logos = channels.mapNotNull { it.logoUrl }.distinct()
         withContext(Dispatchers.IO) { coroutineScope { logos.chunked(4).forEach { batch -> coroutineScope { batch.map { url -> async { val request = ImageRequest.Builder(appContext).data(url).size(128).memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.ENABLED).build(); runCatching { logoLoader.execute(request) } } }.awaitAll() } } } }
@@ -157,14 +157,20 @@ private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader, appCon
                     onSelected = { selectedMenu = it },
                     onOpen = { index -> if (index == 0) screen = "channels" }
                 )
-            } else {
+            } else if (screen == "channels") {
                 ChannelScreen(
                     channels = channels,
                     logoLoader = logoLoader,
                     appContext = appContext,
                     selectedIndex = selectedChannel,
                     onSelected = { selectedChannel = it },
+                    onPlay = { selectedChannel = it; screen = "player" },
                     onBack = { screen = "home" }
+                )
+            } else {
+                IjkChannelPlayer(
+                    channel = channels.getOrNull(selectedChannel),
+                    onBack = { screen = "channels" }
                 )
             }
         }
@@ -308,6 +314,7 @@ private fun ChannelScreen(
     appContext: Context,
     selectedIndex: Int,
     onSelected: (Int) -> Unit,
+    onPlay: (Int) -> Unit,
     onBack: () -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -324,7 +331,7 @@ private fun ChannelScreen(
                 Key.DirectionRight -> { onSelected((selectedIndex + 1).coerceAtMost((channels.size - 1).coerceAtLeast(0))); true }
                 Key.DirectionUp -> { onSelected((selectedIndex - columns).coerceAtLeast(0)); true }
                 Key.DirectionDown -> { onSelected((selectedIndex + columns).coerceAtMost((channels.size - 1).coerceAtLeast(0))); true }
-                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> true
+                Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> { if (channels.isNotEmpty()) onPlay(selectedIndex); true }
                 else -> false
             }
         }.padding(horizontal = 34.dp, vertical = 24.dp)) {
@@ -351,7 +358,7 @@ private fun ChannelScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         itemsIndexed(channels) { index, channel ->
-                            ChannelCard(channel, logoLoader, appContext, index == selectedIndex) { onSelected(index) }
+                            ChannelCard(channel, logoLoader, appContext, index == selectedIndex) { onPlay(index) }
                         }
                     }
                 }

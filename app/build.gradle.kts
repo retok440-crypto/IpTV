@@ -41,6 +41,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
+    // IJKPlayer 0.8.8 (FFmpeg-based), native libraries for common Android TV ABIs
+    implementation("tv.danmaku.ijk.media:ijkplayer-java:0.8.8")
+    runtimeOnly("tv.danmaku.ijk.media:ijkplayer-armv7a:0.8.8")
+    runtimeOnly("tv.danmaku.ijk.media:ijkplayer-arm64:0.8.8")
     implementation("androidx.compose.material:material-icons-extended")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -87,7 +87,13 @@ private fun keyPlayerView(
                             try {
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
+                                // Keep Android AudioTrack output and let the audio clock remain the A/V master.
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
+                                // Do not start audio before the first video frame is ready.
+                                player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "sync-av-start", 1L)
+                                // Correct drift dynamically instead of applying a fixed audio delay.
+                                player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1L)
+                                player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering", 1L)
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                                 player.setDisplay(holder)
                                 player.setVolume(1.0f, 1.0f)

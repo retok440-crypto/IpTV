@@ -87,18 +87,31 @@ private fun keyPlayerView(
                             try {
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
-                                player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 1L)
+                                player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
                                 player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                                 player.setDisplay(holder)
+                                player.setVolume(1.0f, 1.0f)
                                 player.setOnPreparedListener {
+                                    val attrs = AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        // IJKPlayer 0.8.8 may not expose setAudioAttributes;
+                                        // use it when available, otherwise retain STREAM_MUSIC routing.
+                                        val applied = runCatching {
+                                            player.javaClass
+                                                .getMethod("setAudioAttributes", AudioAttributes::class.java)
+                                                .invoke(player, attrs)
+                                        }.isSuccess
+                                        if (!applied) {
+                                            @Suppress("DEPRECATION")
+                                            player.setAudioStreamType(AudioManager.STREAM_MUSIC)
+                                        }
+
                                         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                                            .setAudioAttributes(
-                                                AudioAttributes.Builder()
-                                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                                                    .build()
-                                            )
+                                            .setAudioAttributes(attrs)
                                             .setOnAudioFocusChangeListener(focusListener)
                                             .setAcceptsDelayedFocusGain(false)
                                             .setWillPauseWhenDucked(false)
@@ -106,6 +119,8 @@ private fun keyPlayerView(
                                         focusRequest = request
                                         audioManager.requestAudioFocus(request)
                                     } else {
+                                        @Suppress("DEPRECATION")
+                                        player.setAudioStreamType(AudioManager.STREAM_MUSIC)
                                         @Suppress("DEPRECATION")
                                         val result = audioManager.requestAudioFocus(
                                             focusListener,

@@ -83,7 +83,7 @@ import kotlinx.coroutines.yield
 private val Background = Color(0xFF050914)
 private val Accent = Color(0xFF39D98A)
 
-private data class Channel(val name: String, val url: String, val logoUrl: String?)
+internal data class Channel(val name: String, val url: String, val logoUrl: String?)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

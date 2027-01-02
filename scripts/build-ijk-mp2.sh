@@ -32,6 +32,7 @@ cd ..
 ./compile-ijk.sh armv7a
 
 cd ..
+cd ..
 
 copy_abi() {
   local source="$1"

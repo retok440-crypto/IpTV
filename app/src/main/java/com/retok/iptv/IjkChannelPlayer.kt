@@ -1,5 +1,6 @@
 package com.retok.iptv
 
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -75,6 +76,8 @@ private fun keyPlayerView(
                 keepScreenOn = true
                 val holderCallback = object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
+                        IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_DEBUG)
+                        Log.i("IJK_AUDIO_DIAG", "Creando IJKPlayer para canal")
                         val player = IjkMediaPlayer()
                         try {
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
@@ -84,11 +87,17 @@ private fun keyPlayerView(
                             player.setVolume(1.0f, 1.0f)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                             player.setDisplay(holder)
+                            player.setOnInfoListener { _, what, extra ->
+                                Log.i("IJK_AUDIO_DIAG", "IJK info what=$what extra=$extra")
+                                false
+                            }
                             player.setOnPreparedListener {
+                                Log.i("IJK_AUDIO_DIAG", "IJK preparado; iniciando reproducción")
                                 status.value = "Reproduciendo"
                                 it.start()
                             }
                             player.setOnErrorListener { _, what, extra ->
+                                Log.e("IJK_AUDIO_DIAG", "Error IJK what=$what extra=$extra")
                                 status.value = "Error de reproducción ($what/$extra)"
                                 true
                             }

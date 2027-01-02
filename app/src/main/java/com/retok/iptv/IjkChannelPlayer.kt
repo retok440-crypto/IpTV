@@ -1,6 +1,5 @@
 package com.retok.iptv
 
-import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -19,7 +18,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
@@ -76,28 +74,20 @@ private fun keyPlayerView(
                 keepScreenOn = true
                 val holderCallback = object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
-                        IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_DEBUG)
-                        Log.i("IJK_AUDIO_DIAG", "Creando IJKPlayer para canal")
                         val player = IjkMediaPlayer()
                         try {
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "an", 0L)
-                            player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
+                            player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 1L)
                             player.setVolume(1.0f, 1.0f)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                             player.setDisplay(holder)
-                            player.setOnInfoListener { _, what, extra ->
-                                Log.i("IJK_AUDIO_DIAG", "IJK info what=$what extra=$extra")
-                                false
-                            }
                             player.setOnPreparedListener {
-                                Log.i("IJK_AUDIO_DIAG", "IJK preparado; iniciando reproducción")
                                 status.value = "Reproduciendo"
                                 it.start()
                             }
                             player.setOnErrorListener { _, what, extra ->
-                                Log.e("IJK_AUDIO_DIAG", "Error IJK what=$what extra=$extra")
                                 status.value = "Error de reproducción ($what/$extra)"
                                 true
                             }

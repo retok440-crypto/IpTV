@@ -140,8 +140,6 @@ private fun TvOnlineApp(channels: List<Channel>, logoLoader: ImageLoader, appCon
         if (screen == "home") {
             yield()
             menuFocusers[0].requestFocus()
-        } else {
-            selectedChannel = 0
         }
     }
 
@@ -322,8 +320,14 @@ private fun ChannelScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = if (maxWidth < 600.dp) 2 else 4
         val gridState = rememberLazyGridState()
+        val channelFocusers = remember(channels.size) { List(channels.size) { FocusRequester() } }
         LaunchedEffect(selectedIndex) {
-            if (channels.isNotEmpty()) gridState.animateScrollToItem(selectedIndex.coerceIn(0, channels.lastIndex))
+            if (channels.isNotEmpty()) {
+                val target = selectedIndex.coerceIn(0, channels.lastIndex)
+                gridState.animateScrollToItem(target)
+                yield()
+                runCatching { channelFocusers[target].requestFocus() }
+            }
         }
         Box(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -360,7 +364,7 @@ private fun ChannelScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         itemsIndexed(channels) { index, channel ->
-                            ChannelCard(channel, logoLoader, appContext, index == selectedIndex) { onPlay(index) }
+                            ChannelCard(channel, logoLoader, appContext, index == selectedIndex, channelFocusers[index]) { onPlay(index) }
                         }
                     }
                 }
@@ -370,13 +374,13 @@ private fun ChannelScreen(
 }
 
 @Composable
-private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, appContext: Context, selected: Boolean, onClick: () -> Unit) {
+private fun ChannelCard(channel: Channel, logoLoader: ImageLoader, appContext: Context, selected: Boolean, focusRequester: FocusRequester, onClick: () -> Unit) {
     val shape = RoundedCornerShape(16.dp)
     Row(
-        modifier = Modifier.fillMaxWidth().height(82.dp).clip(shape)
+        modifier = Modifier.fillMaxWidth().height(82.dp).focusRequester(focusRequester).clip(shape)
             .background(if (selected) Color(0xFF193B3C) else Color(0xCC151E30))
             .border(if (selected) 2.dp else 1.dp, if (selected) Accent else Color(0xFF39445C), shape)
-            .clickable { onClick() }.padding(horizontal = 14.dp, vertical = 10.dp),
+            .clickable { onClick() }.focusable().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(13.dp))

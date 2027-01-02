@@ -105,7 +105,9 @@ class MainActivity : ComponentActivity() {
                 when {
                     line.startsWith("#EXTINF", ignoreCase = true) -> {
                         pendingName = line.substringAfterLast(',').trim().ifBlank { "Canal" }
-                        pendingLogo = line.substringAfter("tvg-logo=", "").trim().trim('"').substringBefore('"').takeIf { it.startsWith("http", true) }
+                        val logoMatch = Regex("""(?:^|\\s)tvg-logo\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s]+))""", RegexOption.IGNORE_CASE).find(line)
+                        pendingLogo = logoMatch?.let { match -> match.groupValues.drop(1).firstOrNull { value -> value.isNotBlank() } }
+                            ?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
                     }
                     line.isNotBlank() && !line.startsWith("#") -> {
                         result += Channel(pendingName ?: "Canal ${result.size + 1}", line, pendingLogo)

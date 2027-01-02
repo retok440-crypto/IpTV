@@ -1,5 +1,6 @@
 package com.retok.iptv
 
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -74,6 +75,8 @@ private fun keyPlayerView(
                 keepScreenOn = true
                 val holderCallback = object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
+                        IjkMediaPlayer.native_setLogLevel(IjkMediaPlayer.IJK_LOG_DEBUG)
+                        Log.i("IJK_AUDIO_TRACE", "surfaceCreated: creando IjkMediaPlayer")
                         val player = IjkMediaPlayer()
                         try {
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
@@ -81,17 +84,26 @@ private fun keyPlayerView(
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                             player.setDisplay(holder)
+                            player.setOnInfoListener { _, what, extra ->
+                                Log.i("IJK_AUDIO_TRACE", "onInfo what=$what extra=$extra")
+                                false
+                            }
                             player.setOnPreparedListener {
+                                Log.i("IJK_AUDIO_TRACE", "onPrepared: solicitando start()")
                                 status.value = "Reproduciendo"
                                 it.start()
+                                Log.i("IJK_AUDIO_TRACE", "start() solicitado")
                             }
                             player.setOnErrorListener { _, what, extra ->
+                                Log.e("IJK_AUDIO_TRACE", "onError what=$what extra=$extra")
                                 status.value = "Error de reproducción ($what/$extra)"
                                 true
                             }
+                            Log.i("IJK_AUDIO_TRACE", "Audio config actual: opensles=0; preparando URL")
                             player.setDataSource(channel.url)
                             status.value = "Preparando señal…"
                             player.prepareAsync()
+                            Log.i("IJK_AUDIO_TRACE", "prepareAsync() solicitado")
                             tag = player
                         } catch (e: Exception) {
                             status.value = "No se pudo abrir el canal: ${e.message ?: "error"}"
@@ -102,6 +114,7 @@ private fun keyPlayerView(
                         (tag as? IjkMediaPlayer)?.setDisplay(holder)
                     }
                     override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        Log.i("IJK_AUDIO_TRACE", "surfaceDestroyed: liberando reproductor")
                         (tag as? IjkMediaPlayer)?.let { runCatching { it.setDisplay(null); it.stop(); it.release() } }
                         tag = null
                     }

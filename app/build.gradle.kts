@@ -41,10 +41,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
-    // IJKPlayer 0.8.8 (FFmpeg-based), native libraries for common Android TV ABIs
-    implementation("tv.danmaku.ijk.media:ijkplayer-java:0.8.8")
-    // Custom IJKPlayer native libraries are built in CI with MP2 decoder support.
-    // Do not pull the stock AAR native binaries, which omit MP2.
+    // Java API paired with the proven CarGuo IJK/FFmpeg 6 native build.
+    implementation("io.github.carguo:gsyijkjava:1.0.0")
     implementation("androidx.compose.material:material-icons-extended")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

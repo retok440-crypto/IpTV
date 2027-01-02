@@ -107,7 +107,7 @@ private fun keyPlayerView(
                         tag = null
                     }
                 }
-                addCallback(holderCallback)
+                holder.addCallback(holderCallback)
             }
         },
         update = { view ->

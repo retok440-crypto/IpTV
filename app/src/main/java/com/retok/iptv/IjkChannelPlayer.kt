@@ -79,7 +79,9 @@ private fun keyPlayerView(
                         try {
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 1L)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 1L)
+                            player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "an", 0L)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "opensles", 0L)
+                            player.setVolume(1.0f, 1.0f)
                             player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1L)
                             player.setDisplay(holder)
                             player.setOnPreparedListener {
